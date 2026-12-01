@@ -164,6 +164,20 @@ round limit, a citation to an unretrieved chunk, a refusal, malformed tool
 input, an API error mid-loop. Exit: `ask` answers ten hand-picked questions
 correctly with valid citations, run manually with a key.
 
+**Done 2026-12-01.** `llm::anthropic` (Messages API `2026-10-21` over reqwest; retries on
+408/409/429/5xx/529 and connection errors with doubling backoff and `retry-after`;
+`x-should-retry` honoured; named errors for a missing or rejected key), the `Provider` and
+`Library` traits, the agentic loop (parallel tool calls answered in one message, assistant
+turns echoed unchanged, `tool_choice: none` plus a nudge after `RAG_MAX_ROUNDS`), citation
+checking (exact chunk or document-level citation; unverified ones dropped, or only flagged with
+`RAG_CITATION_CHECK=off`), refusals naming the searched sources, the full-context strategy, the
+keyless mock mode and `ask`. 15 wiremock tests cover the loop. Manual check: 10/10 correct
+with valid citations ([report](../eval/reports/2026-12-01-phase2-manual-check.md)).
+Deviations from the plan: no `temperature` (Sonnet 5.5 rejects sampling parameters; answers
+are not deterministic, as the ADR already says); `RAG_EFFORT` defaults to `medium`; server-side
+refusal fallbacks (`fallbacks: "default"`) are on for the models that take them and can be
+turned off with `RAG_FALLBACKS=off`; system prompt and conversation use prompt caching.
+
 ### Phase 3: MCP server
 
 `mcp` over stdio with the tools `search_docs`, `read_document`,

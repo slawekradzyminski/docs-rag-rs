@@ -388,6 +388,18 @@ pub async fn sources(pool: &PgPool) -> Result<Vec<SourceInfo>, sqlx::Error> {
         .collect()
 }
 
+/// Every chunk of the index in document order (the full-context strategy).
+pub async fn all_chunks(pool: &PgPool) -> Result<Vec<Hit>, sqlx::Error> {
+    let sql = concat!(
+        "SELECT ",
+        hit_columns!(),
+        " FROM chunks c JOIN documents d ON d.id = c.document_id JOIN sources s ON s.id = d.source_id
+         ORDER BY s.id, d.path, c.ordinal"
+    );
+    let rows = sqlx::query(sql).fetch_all(pool).await?;
+    rows.iter().map(hit).collect()
+}
+
 /// The documents of one repository (paths and titles), for `list_sources` with a repository.
 pub async fn documents(pool: &PgPool, repo: &str) -> Result<Vec<(String, String)>, sqlx::Error> {
     sqlx::query_as(

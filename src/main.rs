@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use docs_rag_rs::config::Config;
+use docs_rag_rs::config::{Config, Mode, Strategy};
 use docs_rag_rs::corpus::{self, Manifest, Origin};
-use docs_rag_rs::{api, db, eval, health, index, logging};
+use docs_rag_rs::llm::anthropic::AnthropicClient;
+use docs_rag_rs::{agent, api, db, eval, health, index, logging};
 
 #[derive(Parser)]
 #[command(
@@ -39,7 +40,18 @@ enum Command {
         json: bool,
     },
     /// Answer a question with citations.
-    Ask { question: String },
+    Ask {
+        question: String,
+        /// `llm` (needs `ANTHROPIC_API_KEY`) or `mock` (no model); default `RAG_MODE`.
+        #[arg(long)]
+        mode: Option<String>,
+        /// `agentic` or `full-context`; default `RAG_STRATEGY`.
+        #[arg(long)]
+        strategy: Option<String>,
+        /// Print the whole response as JSON (retrieved chunks, tool calls, usage, trace id).
+        #[arg(long)]
+        json: bool,
+    },
     /// MCP server over stdio.
     Mcp,
     /// HTTP API on the local port.
@@ -100,6 +112,7 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    let _ = rustls::crypto::ring::default_provider().install_default();
     logging::init();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -120,7 +133,22 @@ async fn run(command: Command, config: Config) -> ExitCode {
             json,
         } => search(&config, &query, repo.as_deref(), limit, json).await,
         Command::Eval(args) => eval(&config, args).await,
-        Command::Ask { .. } | Command::Mcp => {
+        Command::Ask {
+            question,
+            mode,
+            strategy,
+            json,
+        } => {
+            ask(
+                config,
+                &question,
+                mode.as_deref(),
+                strategy.as_deref(),
+                json,
+            )
+            .await
+        }
+        Command::Mcp => {
             eprintln!("docs-rag: not implemented yet");
             ExitCode::from(2)
         }
@@ -291,6 +319,82 @@ async fn eval(config: &Config, args: EvalArgs) -> ExitCode {
         }
         _ => ExitCode::SUCCESS,
     }
+}
+
+async fn ask(
+    mut config: Config,
+    question: &str,
+    mode: Option<&str>,
+    strategy: Option<&str>,
+    json: bool,
+) -> ExitCode {
+    if let Some(mode) = mode {
+        let Ok(mode) = mode.parse() else {
+            eprintln!("docs-rag: --mode must be llm or mock, got {mode:?}");
+            return ExitCode::FAILURE;
+        };
+        config.llm.mode = mode;
+    }
+    if let Some(strategy) = strategy {
+        let Ok(strategy) = strategy.parse() else {
+            eprintln!("docs-rag: --strategy must be agentic or full-context, got {strategy:?}");
+            return ExitCode::FAILURE;
+        };
+        config.llm.strategy = strategy;
+    }
+    let provider = match config.llm.mode {
+        Mode::Mock => None,
+        Mode::Llm => match AnthropicClient::new(&config.llm) {
+            Ok(client) => Some(client),
+            Err(error) => {
+                eprintln!("docs-rag: {error}");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
+    let Some(pool) = connect(&config).await else {
+        return ExitCode::FAILURE;
+    };
+    let library = agent::PgLibrary(pool);
+    let answer = match agent::ask(provider.as_ref(), &library, &config.llm, question).await {
+        Ok(answer) => answer,
+        Err(error) => {
+            eprintln!("docs-rag: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&answer).expect("JSON"));
+        return ExitCode::SUCCESS;
+    }
+    println!("{}", answer.answer);
+    let verified: Vec<&str> = answer
+        .citations
+        .iter()
+        .filter(|c| c.verified)
+        .map(|c| c.citation.as_str())
+        .collect();
+    if !answer.refused && !verified.is_empty() {
+        println!("\nSources:");
+        for citation in verified {
+            println!("  {citation}");
+        }
+    }
+    eprintln!(
+        "\n[{} · {} · {} tool rounds · {} in / {} out tokens ({} cached) · {} dropped citations · trace {}]",
+        answer.model.as_deref().unwrap_or("mock"),
+        match answer.strategy {
+            Strategy::Agentic => "agentic",
+            Strategy::FullContext => "full-context",
+        },
+        answer.rounds,
+        answer.usage.input_tokens,
+        answer.usage.output_tokens,
+        answer.usage.cache_read_input_tokens,
+        answer.dropped_citations.len(),
+        answer.trace_id
+    );
+    ExitCode::SUCCESS
 }
 
 async fn serve(config: Config) -> ExitCode {
