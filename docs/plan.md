@@ -249,6 +249,15 @@ over them through the CLI and MCP. Exit:
   names a missing key and is rejected over TLS with an invalid one.
 - **Tests:** 79 tests with a fake `claude` script and a fake Messages API; none needs a key,
   Docker or a database.
+- **Evaluation of the shipped design** ([report](../eval/reports/2026-12-01-kb-harness.md)),
+  77 questions over the whole-repository knowledge base:
+  - 59/66 in scope correct and 7 partial, with no incorrect answer, no forbidden claim and no
+    false refusal;
+  - 10/11 out-of-scope questions refused; the miss, oos03, says the backend needs no Python
+    instead of refusing;
+  - 25/30 held-out and 5/7 Polish questions correct;
+  - the expected documents were among those consulted in 80 % of cases;
+  - $0.09 a question, 8.6 s p50.
 
 ### Phase 6: the testing lab
 
