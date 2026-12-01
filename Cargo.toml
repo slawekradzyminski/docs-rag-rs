@@ -1,0 +1,46 @@
+[package]
+name = "docs-rag-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Local-only retrieval-augmented question answering over the awesome-localstack documentation"
+repository = "https://github.com/slawekradzyminski/docs-rag-rs"
+license = "MIT"
+publish = false
+default-run = "docs-rag"
+
+[[bin]]
+name = "docs-rag"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "macros", "migrate"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-std", "io-util", "process", "fs"] }
+tower-http = { version = "0.7", default-features = false, features = ["catch-panic"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Applications, not published libraries: no caller needs `#[must_use]` hints or
+# `# Errors`/`# Panics` sections on every public function of internal modules.
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[profile.release]
+strip = true
+lto = "thin"

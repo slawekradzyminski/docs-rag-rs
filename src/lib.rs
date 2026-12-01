@@ -1,0 +1,9 @@
+//! docs-rag: retrieval-augmented question answering over the awesome-localstack documentation.
+//! One core (index, retrieval, the answering agent) behind three thin interfaces: the CLI, an
+//! MCP server over stdio and an HTTP API on a local port.
+
+pub mod api;
+pub mod config;
+pub mod db;
+pub mod health;
+pub mod logging;
