@@ -99,6 +99,11 @@ pub fn result_event(text: &str, is_error: bool) -> String {
 /// `pay/README.md`, then prints `result` (a `result` event line). Answers about Helm with the
 /// refusal sentence instead.
 pub fn fake_claude(dir: &Path, result: &str) -> PathBuf {
+    fake_claude_with_tools(dir, result, r#"["Glob","Grep","Read"]"#)
+}
+
+/// [`fake_claude`] whose `init` event offers `tools` (a JSON array).
+pub fn fake_claude_with_tools(dir: &Path, result: &str, tools: &str) -> PathBuf {
     let script = dir.join("claude");
     let refusal = result_event(docs_rag_rs::answer::REFUSAL, false);
     let body = format!(
@@ -108,7 +113,7 @@ env > "{dir}/env"
 question=$(cat)
 printf '%s' "$question" > "{dir}/stdin"
 pwd > "{dir}/cwd"
-echo '{{"type":"system","subtype":"init"}}'
+echo '{{"type":"system","subtype":"init","tools":{tools}}}'
 echo '{{"type":"assistant","message":{{"model":"claude-sonnet-5-5","content":[{{"type":"tool_use","id":"a","name":"Grep","input":{{"pattern":"3-D Secure"}}}}]}}}}'
 echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"a","content":"pay/README.md:7: Card 4000 0000 0000 3220"}}]}}}}'
 case "$question" in *Helm*) echo '{refusal}' ;; *) echo '{result}' ;; esac

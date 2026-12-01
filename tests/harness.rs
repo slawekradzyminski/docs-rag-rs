@@ -45,7 +45,6 @@ async fn the_harness_answers_with_verified_citations() {
     let args = std::fs::read_to_string(dir.join("args")).unwrap();
     for expected in [
         "-p",
-        "--bare",
         "Read,Grep,Glob",
         "--strict-mcp-config",
         "stream-json",
@@ -60,8 +59,24 @@ async fn the_harness_answers_with_verified_citations() {
         args.contains("pay @v1.1.0"),
         "the versions are in the system prompt"
     );
+    assert!(!args.lines().any(|l| l == "--bare"), "bare mode drops Grep");
     let env = std::fs::read_to_string(dir.join("env")).unwrap();
     assert!(env.contains("ANTHROPIC_API_KEY=test-key-not-a-real-one"));
+    for switch in [
+        "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+    ] {
+        assert!(env.lines().any(|l| l == switch), "{switch} missing");
+    }
+    let home = env
+        .lines()
+        .find_map(|l| l.strip_prefix("HOME="))
+        .expect("HOME is set");
+    assert!(home.contains("docs-rag-home-"), "a private HOME: {home}");
+    assert!(
+        !std::path::Path::new(home).exists(),
+        "the private HOME is removed after the run"
+    );
     assert!(
         !env.contains("ANTHROPIC_BASE_URL"),
         "the parent environment is cleared"
@@ -97,7 +112,7 @@ async fn a_refusal_names_the_searched_repositories() {
 }
 
 #[tokio::test]
-async fn a_subscription_token_is_passed_without_bare_mode() {
+async fn a_subscription_token_is_the_only_credential() {
     let dir = common::scratch("token");
     let (kb, _) = common::build(&dir);
     let script = common::fake_claude(
@@ -113,8 +128,27 @@ async fn a_subscription_token_is_passed_without_bare_mode() {
     let env = std::fs::read_to_string(dir.join("env")).unwrap();
     assert!(env.contains("CLAUDE_CODE_OAUTH_TOKEN=test-token-not-a-real-one"));
     assert!(!env.contains("ANTHROPIC_API_KEY"), "only one credential");
-    let args = std::fs::read_to_string(dir.join("args")).unwrap();
-    assert!(!args.lines().any(|l| l == "--bare"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_run_without_grep_and_glob_fails_instead_of_answering() {
+    let dir = common::scratch("tools");
+    let (kb, _) = common::build(&dir);
+    let script = common::fake_claude_with_tools(
+        &dir,
+        &common::result_event("Code 123456 [pay/README.md@v1.1.0].", false),
+        r#"["Bash","Edit","Read"]"#,
+    );
+    let config = common::llm_config(&[
+        ("ANTHROPIC_API_KEY", "test-key-not-a-real-one"),
+        ("RAG_HARNESS_CLAUDE", &script.display().to_string()),
+    ]);
+    let error = harness::answer(&kb, &config, "q").await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the harness failed: Claude Code did not provide the tools Grep, Glob"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

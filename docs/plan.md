@@ -278,6 +278,34 @@ over them through the CLI and MCP. Exit:
     way.
   - More answers have an unsupported claim. Code citations point at whole files, and the judge's
     60K-character excerpt budget may cut them.
+- **0.2.2: the harness gets Grep and Glob.** The measurements of 0.2.0 and 0.2.1 ran with
+  `Read` alone. With an API key the harness ran `--bare`, and Claude Code 2.1.311 keeps only
+  `Bash`, `Edit` and `Read` in that mode, so `--tools Read,Grep,Glob` silently became `Read`. The
+  harness read `INDEX.md` and then whole files, and 6 answers said they could not search.
+  `--bare` is gone; the child gets a fresh `HOME`, CLAUDE.md and auto-memory are switched off, and
+  a run whose `init` event lacks any of the three tools fails
+  ([report](../eval/reports/2026-12-01-kb-harness-grep.md); same 77 questions):
+
+  | | 0.2.1, Read only | 0.2.2, Read, Grep, Glob |
+  | --- | ---: | ---: |
+  | In scope correct | 61/66 | 60/66 |
+  | Required facts present | 96.6 % | 94.6 % |
+  | Polish questions correct | 7/7 | 5/7 |
+  | Held-out questions correct | 27/30 | 26/30 |
+  | Out-of-scope refused | 10/11 | 9/11 |
+  | Answers saying they could not search | 6 | 0 |
+  | Answers with an unsupported claim | 30 | 46 |
+  | Cost per question, p50 / p95 latency | $0.12, 11.8 s / 18.0 s | **$0.05**, 10.4 s / 24.9 s |
+
+  - Correctness is the same within the noise of one run; the cost is less than half.
+  - The out-of-scope misses (h32 Kafka, h36 BLIK) and oos03 state that the feature does not exist
+    instead of giving the refusal sentence. The golden dataset counts that as incorrect.
+  - The rise in unsupported claims is mostly the judge: with Grep the harness cites more large
+    files, and the judge sees at most 60K characters of whole cited files. 30 of the 38 answers
+    whose cited files exceed that budget have an unsupported claim, against 16 of the 39 below it
+    (15 of 55 below it in 0.2.1). The judge should see the cited lines, not whole files.
+  - "Cites an expected document" fell from 91 % to 59 %: the expected documents are
+    documentation, and the harness now cites the code instead.
 
 ### Phase 6: the testing lab
 

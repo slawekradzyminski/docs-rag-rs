@@ -5,9 +5,14 @@
 //!
 //! The child starts from an empty environment: only `PATH`, `HOME`, `USER`, `TMPDIR`, `LANG` and
 //! one credential. With `RAG_HARNESS_AUTH=auto` that is `CLAUDE_CODE_OAUTH_TOKEN` (a
-//! subscription token from `claude setup-token`) when set, else `ANTHROPIC_API_KEY` (with
-//! `--bare`: no hooks, plugins, memory or CLAUDE.md), else the login of the `claude` CLI on this
-//! machine.
+//! subscription token from `claude setup-token`) when set, else `ANTHROPIC_API_KEY`, else the
+//! login of the `claude` CLI on this machine. With a token or a key the child also gets a fresh,
+//! empty `HOME`, so no settings, plugins, memory or sessions of the user reach it. CLAUDE.md
+//! files and auto-memory are switched off in every mode.
+//!
+//! Not `--bare`: it also takes `Grep` and `Glob` away (Claude Code 2.1.311 keeps only `Bash`,
+//! `Edit` and `Read` in that mode), which left the harness reading files one by one. The
+//! `init` event names the tools the run really has, and a run without all of [`TOOLS`] fails.
 
 use std::collections::{BTreeSet, HashMap};
 use std::process::Stdio;
@@ -81,9 +86,9 @@ Repository versions:
 }
 
 /// The command line; the question goes on stdin.
-pub fn arguments(config: &LlmConfig, auth: HarnessAuth, system: &str) -> Vec<String> {
+pub fn arguments(config: &LlmConfig, system: &str) -> Vec<String> {
     let budget = config.max_budget_usd.to_string();
-    let mut args: Vec<String> = [
+    [
         "-p",
         "--output-format",
         "stream-json",
@@ -107,11 +112,7 @@ pub fn arguments(config: &LlmConfig, auth: HarnessAuth, system: &str) -> Vec<Str
     ]
     .iter()
     .map(|a| (*a).to_owned())
-    .collect();
-    if auth == HarnessAuth::ApiKey {
-        args.push("--bare".to_owned());
-    }
-    args
+    .collect()
 }
 
 /// The credential the child gets.
@@ -144,7 +145,33 @@ fn environment(config: &LlmConfig, auth: HarnessAuth) -> Result<HashMap<String, 
         }
         HarnessAuth::Login | HarnessAuth::Auto => {}
     }
+    for switch in [
+        "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    ] {
+        env.insert(switch.into(), "1".into());
+    }
     Ok(env)
+}
+
+/// A fresh `HOME` for one run, removed when dropped.
+struct PrivateHome(std::path::PathBuf);
+
+impl PrivateHome {
+    fn new() -> std::io::Result<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("docs-rag-home-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for PrivateHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 static PATH_IN_TEXT: LazyLock<Regex> = LazyLock::new(|| {
@@ -190,6 +217,7 @@ pub fn parse(kb: &Kb, stream: &str) -> Result<(Draft, bool), HarnessError> {
     let mut consulted = BTreeSet::new();
     let mut turn = 0;
     let mut result = None;
+    let mut missing = Vec::new();
     for line in stream.lines().filter(|l| !l.trim().is_empty()) {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -223,6 +251,15 @@ pub fn parse(kb: &Kb, stream: &str) -> Result<(Draft, bool), HarnessError> {
                     consulted.extend(documents_in(kb, &text));
                 }
             }
+            Some("system") if event.get("subtype").and_then(Value::as_str) == Some("init") => {
+                if let Some(offered) = event.get("tools").and_then(Value::as_array) {
+                    missing = TOOLS
+                        .split(',')
+                        .filter(|t| !offered.iter().any(|o| o.as_str() == Some(t)))
+                        .map(str::to_owned)
+                        .collect();
+                }
+            }
             Some("result") => result = Some(event),
             _ => {}
         }
@@ -243,6 +280,12 @@ pub fn parse(kb: &Kb, stream: &str) -> Result<(Draft, bool), HarnessError> {
     draft.usage = Usage::from_response(&result);
     draft.consulted = consulted;
     let is_error = result.get("is_error").and_then(Value::as_bool) == Some(true);
+    if !is_error && !missing.is_empty() {
+        return Err(HarnessError::Failed(format!(
+            "Claude Code did not provide the tools {}",
+            missing.join(", ")
+        )));
+    }
     Ok((draft, is_error))
 }
 
@@ -268,13 +311,22 @@ fn classify(text: &str) -> HarnessError {
 
 async fn run(kb: &Kb, config: &LlmConfig, question: &str) -> Result<String, HarnessError> {
     let auth = resolve_auth(config);
-    let env = environment(config, auth)?;
+    let mut env = environment(config, auth)?;
     let start_error = |message: String| HarnessError::Start {
         command: config.harness.command.clone(),
         message,
     };
+    let home = match auth {
+        HarnessAuth::ApiKey | HarnessAuth::OauthToken => Some(
+            PrivateHome::new().map_err(|e| start_error(format!("cannot create its HOME: {e}")))?,
+        ),
+        HarnessAuth::Login | HarnessAuth::Auto => None,
+    };
+    if let Some(home) = &home {
+        env.insert("HOME".into(), home.0.display().to_string());
+    }
     let mut child = tokio::process::Command::new(&config.harness.command)
-        .args(arguments(config, auth, &instructions(kb)))
+        .args(arguments(config, &instructions(kb)))
         .current_dir(kb.root())
         .env_clear()
         .envs(env)
@@ -336,12 +388,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_api_keys_get_bare_mode() {
+    fn no_mode_runs_bare_because_bare_drops_grep_and_glob() {
         let config = crate::config::Config::from_map(&HashMap::new())
             .unwrap()
             .llm;
-        assert!(arguments(&config, HarnessAuth::ApiKey, "s").contains(&"--bare".to_owned()));
-        let login = arguments(&config, HarnessAuth::Login, "s");
+        let login = arguments(&config, "s");
         assert!(!login.contains(&"--bare".to_owned()));
         assert!(login.windows(2).any(|w| w[0] == "--tools" && w[1] == TOOLS));
         assert!(

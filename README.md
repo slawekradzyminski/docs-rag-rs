@@ -26,9 +26,11 @@ scripts/container-smoke.sh docs-rag-rs:local       # the container contract
    - **`sources.json`:** the same as data, with the version of each repository.
 2. **`docs-rag ask`** (or the MCP tool `ask`) runs `claude -p` in the knowledge base folder.
    - **Tools:** `Read`, `Grep` and `Glob` only; the harness does its own searching.
-   - **Isolation:** the child process gets an empty environment and one credential. With an API
-     key it runs `--bare` (no hooks, plugins, memory or CLAUDE.md), and `--max-budget-usd` caps the
-     cost of one answer.
+   - **Isolation:** the child process gets an empty environment and one credential. With a key or
+     a token it also gets a fresh, empty `HOME` (no settings, plugins, memory or sessions of the
+     user); CLAUDE.md files and auto-memory are off; `--max-budget-usd` caps the cost of one
+     answer. Not `--bare`: it would also take `Grep` and `Glob` away, and a run that lacks any of
+     the three tools fails.
 3. **Every claim is cited** as `[repo/path@version]` or `[repo/path#anchor@version]`.
    - **What holds:** a citation that names a file of the knowledge base, at its version, that the
      harness actually read or found. Any other citation is removed.

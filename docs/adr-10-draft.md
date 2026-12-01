@@ -70,10 +70,9 @@ The [full report](https://github.com/slawekradzyminski/docs-rag-rs/blob/master/e
   knowledge base:
   - its tools are `Read`, `Grep` and `Glob` only;
   - for questions about behaviour it checks the code, cites it next to the documentation and
-    flags where the two disagree (0.2.1: 61/66 correct, against 59/66 when it preferred the
-    documentation, at $0.12 against $0.09 a question);
-  - it starts from an empty environment and runs `--bare` with the student's key, under a
-    per-answer budget cap.
+    flags where the two disagree (0.2.2: 60/66 correct at $0.05 a question);
+  - it starts from an empty environment, with the student's key, a fresh `HOME` and no CLAUDE.md
+    or memory, under a per-answer budget cap.
 
   The pinned Claude Code binary is in the image, checked against its release checksum.
 - **Bring your own key.** The student sets `ANTHROPIC_API_KEY` in a git-ignored `.env`. The key
@@ -106,7 +105,7 @@ Rejected:
 
 ### Consequences
 
-- **Students pay for their own questions,** about $0.09 each. The production server, its memory
+- **Students pay for their own questions,** about $0.05 each. The production server, its memory
   budget and its secrets do not change.
 - **The image is large,** about 520 MB unpacked, mostly the Claude Code binary, which ships with
   it.
