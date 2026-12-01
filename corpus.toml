@@ -1,68 +1,54 @@
-# The documentation corpus. Each repository is read at `ref`: the image tags pinned by the
-# current awesome-localstack release train, so the index matches what the stack runs. Repositories
-# without an image (awesome-localstack itself, the e2e tests) are pinned to a commit; bump them
-# together with the release train. Globs are relative to the repository root.
+# The knowledge base: every repository of the stack, whole, at `ref`: the image tags pinned by the
+# current awesome-localstack release train, so the answers match what the stack runs.
+# Repositories without an image (awesome-localstack itself, the e2e tests) are pinned to a
+# commit; bump them together with the release train.
 #
-# Always excluded, whatever a repository lists: `.env*`, `**/secrets/**`, Vault and Ansible vault
-# files. The ingester also skips any chunk that looks like a credential and names the file.
+# Every text file is taken (documentation, specs and code); `include` and `exclude` globs, relative
+# to the repository root, can narrow that. Never taken: `.env*`, `**/secrets/**`, Vault and Ansible
+# vault files, keys, binary files, files over 512 KB, and any file that looks like it holds a
+# credential (the build names it).
 
 [[repo]]
 name = "awesome-localstack"
 url = "https://github.com/slawekradzyminski/awesome-localstack.git"
 ref = "51e8ddd6adc665d88132ea2b338acdf2d8f5cc0a"
-include = [
-    "README.md",
-    "AGENTS.md",
-    "docs/**/*.md",
-    "docs-site/docs/**/*.md",
-    "docker-compose*.yml",
-    "lightweight-docker-compose.yml",
-]
 
 [[repo]]
 name = "backend-rs"
 url = "https://github.com/slawekradzyminski/backend-rs.git"
 ref = "v1.0.0"
-include = ["README.md", "AGENTS.md", "PORTING.md", "docs/**/*.md", "resources/openapi/api-docs.json"]
 
 [[repo]]
 name = "warehouse-service-rs"
 url = "https://github.com/slawekradzyminski/warehouse-service-rs.git"
 ref = "v1.1.0"
-include = ["README.md", "AGENTS.md", "PORTING.md", "docs/**/*.md", "openapi.json"]
 
 [[repo]]
 name = "payment-service-rs"
 url = "https://github.com/slawekradzyminski/payment-service-rs.git"
 ref = "v1.1.0"
-include = ["README.md", "AGENTS.md", "PORTING.md", "docs/**/*.md", "openapi/api-docs.json"]
 
 [[repo]]
 name = "notification-service-rs"
 url = "https://github.com/slawekradzyminski/notification-service-rs.git"
 ref = "v1.1.0"
-include = ["README.md", "AGENTS.md", "PORTING.md", "docs/**/*.md", "openapi/api-docs.json"]
 
 [[repo]]
 name = "ollama-mock-rs"
 url = "https://github.com/slawekradzyminski/ollama-mock-rs.git"
 ref = "v1.1.0"
-include = ["README.md", "AGENTS.md", "LESSONS.md", "docs/**/*.md"]
 
 [[repo]]
 name = "vite-react-frontend"
 url = "https://github.com/slawekradzyminski/vite-react-frontend.git"
 ref = "v3.15.1"
-include = ["README.md", "AGENTS.md", "LOCAL_DEVELOPMENT.md", "docs/**/*.md"]
 
 [[repo]]
 name = "awesome-localstack-e2e-tests"
 url = "https://github.com/slawekradzyminski/awesome-localstack-e2e-tests.git"
 ref = "4547d373344c65e2a2115597af37055210efd6bf"
-include = ["README.md", "AGENTS.md"]
 
 [[repo]]
 name = "jms-email-consumer"
 url = "https://github.com/slawekradzyminski/jms-email-consumer.git"
 ref = "v3.6.0"
-include = ["README.md", "docs/**/*.md"]

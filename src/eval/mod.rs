@@ -12,9 +12,9 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 
-use crate::index;
+use crate::kb::Kb;
+use crate::search;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EvalError {
@@ -143,16 +143,10 @@ impl Golden {
     }
 }
 
-/// Does a hit satisfy an expectation? An expectation is `repo/path`, `repo/path#anchor`, or
-/// several of them separated by ` | ` when the answer is in each of those documents.
-pub fn matches(expected: &str, hit: &index::Hit) -> bool {
-    expected
-        .split(" | ")
-        .any(|alternative| matches_one(alternative.trim(), hit))
-}
-
-fn matches_one(expected: &str, hit: &index::Hit) -> bool {
-    matches_parts(expected, &hit.repo, &hit.path, &hit.anchor)
+/// Does a citation satisfy an expectation? An expectation is `repo/path`, `repo/path#anchor`,
+/// or several of them separated by ` | ` when the answer is in each of those documents.
+pub fn matches(expected: &str, citation: &str) -> bool {
+    matches_citation(expected, citation)
 }
 
 fn matches_parts(expected: &str, repo: &str, path: &str, anchor: &str) -> bool {
@@ -232,7 +226,7 @@ pub(crate) fn ratio(part: usize, whole: usize) -> f64 {
     }
 }
 
-fn recall(expected: &[String], hits: &[index::Hit]) -> f64 {
+fn recall(expected: &[String], hits: &[String]) -> f64 {
     let found = expected
         .iter()
         .filter(|e| hits.iter().any(|h| matches(e, h)))
@@ -240,8 +234,8 @@ fn recall(expected: &[String], hits: &[index::Hit]) -> f64 {
     ratio(found, expected.len())
 }
 
-/// Scores one question's ranked hits.
-pub fn score(question: &Question, hits: &[index::Hit]) -> QuestionResult {
+/// Scores one question's ranked hits (their citations, best first).
+pub fn score(question: &Question, hits: &[String]) -> QuestionResult {
     let top5 = &hits[..hits.len().min(5)];
     let top10 = &hits[..hits.len().min(10)];
     QuestionResult {
@@ -251,7 +245,7 @@ pub fn score(question: &Question, hits: &[index::Hit]) -> QuestionResult {
         lang: question.lang.clone(),
         question: question.question.clone(),
         expected: question.expected.clone(),
-        retrieved: top10.iter().map(|h| h.citation.clone()).collect(),
+        retrieved: top10.to_vec(),
         recall_at_5: recall(&question.expected, top5),
         recall_at_10: recall(&question.expected, top10),
         first_relevant: hits
@@ -330,14 +324,20 @@ pub fn summarize(results: Vec<QuestionResult>) -> RetrievalReport {
     }
 }
 
-/// Runs every question through search (top 10) and scores it.
-pub async fn retrieval(pool: &PgPool, golden: &Golden) -> Result<RetrievalReport, sqlx::Error> {
-    let mut results = Vec::with_capacity(golden.questions.len());
-    for question in &golden.questions {
-        let hits = index::search(pool, &question.question, None, 10).await?;
-        results.push(score(question, &hits));
-    }
-    Ok(summarize(results))
+/// Runs every question through the keyless search (top 10 documents) and scores it.
+pub fn retrieval(kb: &Kb, golden: &Golden) -> RetrievalReport {
+    let results = golden
+        .questions
+        .iter()
+        .map(|question| {
+            let hits: Vec<String> = search::search(kb, &question.question, None, 10)
+                .into_iter()
+                .map(|h| h.citation)
+                .collect();
+            score(question, &hits)
+        })
+        .collect();
+    summarize(results)
 }
 
 impl RetrievalReport {
@@ -438,22 +438,8 @@ impl RetrievalReport {
 mod tests {
     use super::*;
 
-    fn hit(repo: &str, path: &str, anchor: &str) -> index::Hit {
-        index::Hit {
-            chunk_id: 0,
-            repo: repo.into(),
-            path: path.into(),
-            title: String::new(),
-            heading_path: vec![],
-            anchor: anchor.into(),
-            version: "v1".into(),
-            citation: index::citation(repo, path, anchor, "v1"),
-            content: String::new(),
-            token_count: 0,
-            score: 0.0,
-            text_rank: None,
-            identifier_rank: None,
-        }
+    fn hit(repo: &str, path: &str, anchor: &str) -> String {
+        crate::kb::citation(repo, path, Some(anchor), "v1")
     }
 
     fn question(category: &str, expected: &[&str]) -> Question {
@@ -485,7 +471,7 @@ mod tests {
     #[test]
     fn recall_and_rank_are_computed_per_question() {
         let q = question("multi-hop", &["a/x.md", "b/y.md"]);
-        let mut hits: Vec<index::Hit> = (0..6).map(|i| hit("c", &format!("{i}.md"), "")).collect();
+        let mut hits: Vec<String> = (0..6).map(|i| hit("c", &format!("{i}.md"), "")).collect();
         hits.push(hit("a", "x.md", "s"));
         hits.push(hit("b", "y.md", ""));
         let result = score(&q, &hits);

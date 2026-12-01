@@ -3,16 +3,17 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::PathBuf;
 
-/// The default database: the `docs_rag` database and role on the stack's PostgreSQL (ADR 4).
-pub const DEFAULT_DATABASE_URL: &str = "postgres://docs_rag:docs_rag@localhost:5432/docs_rag";
-/// Local port of the HTTP API (`127.0.0.1:8095` in the Compose overlay).
-pub const DEFAULT_PORT: u16 = 8095;
+/// The knowledge base unless `RAG_KB` says otherwise (`/kb` in the image).
+pub const DEFAULT_KB: &str = "kb";
 /// The answering model unless `RAG_MODEL` says otherwise.
 pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 pub const DEFAULT_ANTHROPIC_URL: &str = "https://api.anthropic.com";
+/// The most one answer may cost unless `RAG_MAX_BUDGET_USD` says otherwise.
+pub const DEFAULT_MAX_BUDGET_USD: f64 = 1.0;
 
-/// `llm`: answers from Claude. `mock`: no model, the top chunks quoted with citations.
+/// `llm`: Claude Code answers. `mock`: no model, the best matching lines quoted with citations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
@@ -31,74 +32,12 @@ impl std::str::FromStr for Mode {
     }
 }
 
-/// How a question is answered:
-/// - `agentic`: the model searches with tools, as often as it needs, then answers.
-/// - `single-shot`: one search with the question, the best chunks in one request, no tools.
-/// - `full-context`: the whole corpus in one cached prompt. A baseline for `docs-rag eval` only:
-///   the corpus is about 780K tokens, so the first question costs about $2.
-/// - `harness`: Claude Code (`claude -p`) answers with file tools over the raw documents. For
-///   `docs-rag eval` only, for now: the image has no `claude` CLI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Strategy {
-    Agentic,
-    SingleShot,
-    FullContext,
-    Harness,
-}
-
-impl Strategy {
-    pub const ALL: [Self; 4] = [
-        Self::Agentic,
-        Self::SingleShot,
-        Self::Harness,
-        Self::FullContext,
-    ];
-    /// What the answering interfaces (CLI `ask`, HTTP, MCP, `RAG_STRATEGY`) accept.
-    pub const RUNTIME: &'static str = "agentic or single-shot";
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Agentic => "agentic",
-            Self::SingleShot => "single-shot",
-            Self::FullContext => "full-context",
-            Self::Harness => "harness",
-        }
-    }
-
-    /// Parses a strategy the answering interfaces accept: not `full-context` or `harness`,
-    /// which only the evaluation runs.
-    pub fn parse_runtime(value: &str) -> Option<Self> {
-        match value.parse() {
-            Ok(Self::FullContext | Self::Harness) | Err(()) => None,
-            Ok(strategy) => Some(strategy),
-        }
-    }
-}
-
-impl std::str::FromStr for Strategy {
-    type Err = ();
-    fn from_str(value: &str) -> Result<Self, ()> {
-        Self::ALL.into_iter().find(|s| s.name() == value).ok_or(())
-    }
-}
-
-/// [`Strategy`] as `RAG_STRATEGY` reads it: no `full-context`.
-struct RuntimeStrategy(Strategy);
-
-impl std::str::FromStr for RuntimeStrategy {
-    type Err = ();
-    fn from_str(value: &str) -> Result<Self, ()> {
-        Strategy::parse_runtime(value).map(Self).ok_or(())
-    }
-}
-
-/// Which credentials the `harness` strategy hands to `claude -p` (`RAG_HARNESS_AUTH`).
+/// Which credentials `claude -p` gets (`RAG_HARNESS_AUTH`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HarnessAuth {
     /// `CLAUDE_CODE_OAUTH_TOKEN` when set, else `ANTHROPIC_API_KEY`, else the CLI's login.
     Auto,
-    /// `ANTHROPIC_API_KEY`, with `--bare`.
+    /// `ANTHROPIC_API_KEY`, with `--bare`: the students' way.
     ApiKey,
     /// `CLAUDE_CODE_OAUTH_TOKEN`, a subscription token from `claude setup-token`.
     OauthToken,
@@ -119,13 +58,11 @@ impl std::str::FromStr for HarnessAuth {
     }
 }
 
-/// The `harness` strategy's settings.
+/// The harness: the `claude` CLI and its credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessConfig {
     /// The `claude` executable (`RAG_HARNESS_CLAUDE`).
     pub command: String,
-    /// The documents to answer from (`RAG_HARNESS_WORKSPACE`, made by `docs-rag workspace`).
-    pub workspace: Option<std::path::PathBuf>,
     pub auth: HarnessAuth,
     /// `CLAUDE_CODE_OAUTH_TOKEN`.
     pub oauth_token: Option<Secret>,
@@ -152,24 +89,19 @@ impl fmt::Debug for Secret {
 }
 
 /// Settings of the answering side.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LlmConfig {
     pub mode: Mode,
-    pub strategy: Strategy,
     pub model: String,
-    pub api_key: Option<Secret>,
-    pub base_url: String,
-    /// `output_config.effort`: low, medium, high, xhigh or max.
+    /// `--effort` of the harness: low, medium, high, xhigh or max.
     pub effort: String,
-    pub max_tokens: u32,
-    /// Tool rounds before the model must answer.
-    pub max_rounds: u32,
-    /// Chunks a `search_docs` call returns unless the model asks for another number.
-    pub top_k: usize,
-    /// Retries of a request that failed with 429, 5xx, 529 or a connection error.
+    /// `--max-budget-usd` of the harness, per answer.
+    pub max_budget_usd: f64,
+    pub api_key: Option<Secret>,
+    /// The Messages API, for the evaluation's judge.
+    pub base_url: String,
+    /// Retries of a judge request that failed with 429, 5xx, 529 or a connection error.
     pub max_retries: u32,
-    /// Server-side refusal fallbacks (`fallbacks: "default"`).
-    pub fallbacks: bool,
     /// Citation checking: unverified citations are dropped from the answer.
     pub check_citations: bool,
     pub harness: HarnessConfig,
@@ -185,24 +117,11 @@ pub enum ConfigError {
     },
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
-    pub database_url: String,
-    pub port: u16,
-    /// `RAG_SNAPSHOT`: an index file loaded into the database before the index is read.
-    pub snapshot: Option<std::path::PathBuf>,
+    /// The knowledge base made by `docs-rag build` (`RAG_KB`).
+    pub kb: PathBuf,
     pub llm: LlmConfig,
-}
-
-impl fmt::Debug for Config {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Config")
-            .field("database_url", &redact_url(&self.database_url))
-            .field("port", &self.port)
-            .field("snapshot", &self.snapshot)
-            .field("llm", &self.llm)
-            .finish()
-    }
 }
 
 impl Config {
@@ -212,27 +131,24 @@ impl Config {
 
     pub fn from_map(env: &HashMap<String, String>) -> Result<Self, ConfigError> {
         let get = |name: &str| env.get(name).map(|v| v.trim()).filter(|v| !v.is_empty());
+        let max_budget_usd = parse(
+            get("RAG_MAX_BUDGET_USD"),
+            "RAG_MAX_BUDGET_USD",
+            "a positive number of dollars",
+            DEFAULT_MAX_BUDGET_USD,
+        )?;
+        if max_budget_usd <= 0.0 || !max_budget_usd.is_finite() {
+            return Err(ConfigError::Invalid {
+                name: "RAG_MAX_BUDGET_USD",
+                expected: "a positive number of dollars",
+                value: max_budget_usd.to_string(),
+            });
+        }
         Ok(Self {
-            database_url: get("DATABASE_URL")
-                .unwrap_or(DEFAULT_DATABASE_URL)
-                .to_owned(),
-            port: parse(get("RAG_PORT"), "RAG_PORT", "a port number", DEFAULT_PORT)?,
-            snapshot: get("RAG_SNAPSHOT").map(std::path::PathBuf::from),
+            kb: PathBuf::from(get("RAG_KB").unwrap_or(DEFAULT_KB)),
             llm: LlmConfig {
                 mode: parse(get("RAG_MODE"), "RAG_MODE", "llm or mock", Mode::Llm)?,
-                strategy: parse(
-                    get("RAG_STRATEGY"),
-                    "RAG_STRATEGY",
-                    Strategy::RUNTIME,
-                    RuntimeStrategy(Strategy::Agentic),
-                )?
-                .0,
                 model: get("RAG_MODEL").unwrap_or(DEFAULT_MODEL).to_owned(),
-                api_key: get("ANTHROPIC_API_KEY").map(Secret::new),
-                base_url: get("ANTHROPIC_BASE_URL")
-                    .unwrap_or(DEFAULT_ANTHROPIC_URL)
-                    .trim_end_matches('/')
-                    .to_owned(),
                 effort: match get("RAG_EFFORT").unwrap_or("medium") {
                     effort @ ("low" | "medium" | "high" | "xhigh" | "max") => effort.to_owned(),
                     other => {
@@ -243,11 +159,13 @@ impl Config {
                         });
                     }
                 },
-                max_tokens: parse(get("RAG_MAX_TOKENS"), "RAG_MAX_TOKENS", "a number", 16_000)?,
-                max_rounds: parse(get("RAG_MAX_ROUNDS"), "RAG_MAX_ROUNDS", "a number", 6)?,
-                top_k: parse(get("RAG_TOP_K"), "RAG_TOP_K", "a number", 8)?,
+                max_budget_usd,
+                api_key: get("ANTHROPIC_API_KEY").map(Secret::new),
+                base_url: get("ANTHROPIC_BASE_URL")
+                    .unwrap_or(DEFAULT_ANTHROPIC_URL)
+                    .trim_end_matches('/')
+                    .to_owned(),
                 max_retries: parse(get("RAG_MAX_RETRIES"), "RAG_MAX_RETRIES", "a number", 4)?,
-                fallbacks: parse_switch(get("RAG_FALLBACKS"), "RAG_FALLBACKS", true)?,
                 check_citations: parse_switch(
                     get("RAG_CITATION_CHECK"),
                     "RAG_CITATION_CHECK",
@@ -255,7 +173,6 @@ impl Config {
                 )?,
                 harness: HarnessConfig {
                     command: get("RAG_HARNESS_CLAUDE").unwrap_or("claude").to_owned(),
-                    workspace: get("RAG_HARNESS_WORKSPACE").map(std::path::PathBuf::from),
                     auth: parse(
                         get("RAG_HARNESS_AUTH"),
                         "RAG_HARNESS_AUTH",
@@ -302,20 +219,6 @@ fn parse<T: std::str::FromStr>(
     }
 }
 
-/// `postgres://user:secret@host/db` with the password replaced, for logs and `Debug`.
-pub fn redact_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    let Some((credentials, location)) = rest.rsplit_once('@') else {
-        return url.to_owned();
-    };
-    match credentials.split_once(':') {
-        Some((user, _)) => format!("{scheme}://{user}:***@{location}"),
-        None => url.to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,56 +231,45 @@ mod tests {
     }
 
     #[test]
-    fn defaults_point_at_the_local_stack() {
+    fn defaults() {
         let config = Config::from_map(&env(&[])).unwrap();
-        assert_eq!(config.database_url, DEFAULT_DATABASE_URL);
-        assert_eq!(config.port, 8095);
-    }
-
-    #[test]
-    fn a_bad_port_names_the_variable() {
-        let error = Config::from_map(&env(&[("RAG_PORT", "eighty")])).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "RAG_PORT must be a port number, got \"eighty\""
-        );
-    }
-
-    #[test]
-    fn answering_defaults() {
-        let llm = Config::from_map(&env(&[])).unwrap().llm;
+        assert_eq!(config.kb, PathBuf::from("kb"));
+        let llm = config.llm;
         assert_eq!(llm.mode, Mode::Llm);
-        assert_eq!(llm.strategy, Strategy::Agentic);
         assert_eq!(llm.model, "claude-sonnet-5-5");
+        assert_eq!(llm.effort, "medium");
+        assert!((llm.max_budget_usd - 1.0).abs() < f64::EPSILON);
         assert_eq!(llm.api_key, None);
         assert_eq!(llm.base_url, "https://api.anthropic.com");
-        assert_eq!(llm.max_rounds, 6);
-        assert!(llm.fallbacks && llm.check_citations);
+        assert!(llm.check_citations);
+        assert_eq!(llm.harness.command, "claude");
+        assert_eq!(llm.harness.auth, HarnessAuth::Auto);
     }
 
     #[test]
-    fn answering_settings_are_read_and_checked() {
-        let llm = Config::from_map(&env(&[
+    fn settings_are_read_and_checked() {
+        let config = Config::from_map(&env(&[
+            ("RAG_KB", "/kb"),
             ("RAG_MODE", "mock"),
-            ("RAG_STRATEGY", "single-shot"),
             ("RAG_MODEL", "claude-haiku-5-5"),
+            ("RAG_MAX_BUDGET_USD", "0.25"),
             ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9/"),
             ("RAG_CITATION_CHECK", "off"),
-            ("RAG_TOP_K", "3"),
+            ("RAG_HARNESS_AUTH", "login"),
         ]))
-        .unwrap()
-        .llm;
-        assert_eq!(llm.mode, Mode::Mock);
-        assert_eq!(llm.strategy, Strategy::SingleShot);
-        assert_eq!(llm.base_url, "http://127.0.0.1:9");
-        assert!(!llm.check_citations);
-        assert_eq!(llm.top_k, 3);
+        .unwrap();
+        assert_eq!(config.kb, PathBuf::from("/kb"));
+        assert_eq!(config.llm.mode, Mode::Mock);
+        assert!((config.llm.max_budget_usd - 0.25).abs() < f64::EPSILON);
+        assert_eq!(config.llm.base_url, "http://127.0.0.1:9");
+        assert!(!config.llm.check_citations);
+        assert_eq!(config.llm.harness.auth, HarnessAuth::Login);
         for (name, value) in [
             ("RAG_MODE", "fake"),
             ("RAG_EFFORT", "extreme"),
-            ("RAG_FALLBACKS", "maybe"),
-            ("RAG_STRATEGY", "full-context"),
-            ("RAG_STRATEGY", "harness"),
+            ("RAG_MAX_BUDGET_USD", "-1"),
+            ("RAG_MAX_BUDGET_USD", "lots"),
+            ("RAG_CITATION_CHECK", "maybe"),
             ("RAG_HARNESS_AUTH", "password"),
         ] {
             let error = Config::from_map(&env(&[(name, value)])).unwrap_err();
@@ -386,26 +278,14 @@ mod tests {
     }
 
     #[test]
-    fn debug_never_shows_the_api_key() {
-        let config =
-            Config::from_map(&env(&[("ANTHROPIC_API_KEY", "sk-ant-secret-value")])).unwrap();
+    fn debug_never_shows_secrets() {
+        let config = Config::from_map(&env(&[
+            ("ANTHROPIC_API_KEY", "sk-ant-secret-value"),
+            ("CLAUDE_CODE_OAUTH_TOKEN", "oauth-secret-value"),
+        ]))
+        .unwrap();
         let shown = format!("{config:?}");
         assert!(!shown.contains("secret-value"), "{shown}");
         assert!(shown.contains("Secret(***)"), "{shown}");
-    }
-
-    #[test]
-    fn debug_hides_the_database_password() {
-        let config = Config::from_map(&env(&[(
-            "DATABASE_URL",
-            "postgres://rag:hunter2@db:5432/docs_rag",
-        )]))
-        .unwrap();
-        let shown = format!("{config:?}");
-        assert!(!shown.contains("hunter2"), "{shown}");
-        assert!(
-            shown.contains("postgres://rag:***@db:5432/docs_rag"),
-            "{shown}"
-        );
     }
 }

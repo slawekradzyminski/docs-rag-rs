@@ -1,9 +1,9 @@
-//! The answer evaluation: every question through each strategy with a real model, graded by the
-//! LLM judge (`judge.rs`). Per strategy it reports answer correctness, fact coverage, forbidden
-//! claims, faithfulness to the cited excerpts, citation validity, refusal accuracy, retrieval
-//! recall and MRR of what the agent retrieved, tokens, cost and latency.
+//! The answer evaluation: every question through the harness with a real model, graded by the
+//! LLM judge (`judge.rs`). It reports answer correctness, fact coverage, forbidden claims,
+//! faithfulness to the cited excerpts, citation validity, refusal accuracy, how many expected
+//! documents the harness consulted, tokens, cost and latency.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Instant;
 
@@ -12,19 +12,22 @@ use serde::Serialize;
 
 use super::judge::{self, JudgeInput, Judgement, Verdict};
 use super::{Question, matches_citation};
-use crate::agent::{self, AgentError, Answer, Library};
-use crate::config::{LlmConfig, Strategy};
-use crate::index::Hit;
+use crate::answer::Answer;
+use crate::config::LlmConfig;
+use crate::harness::{self, HarnessError};
+use crate::kb::Kb;
 use crate::llm::{LlmError, Provider, Usage, pricing};
 
+/// The label of a run in the report.
+pub const RUN: &str = "harness";
+
 pub struct Options {
-    pub strategies: Vec<Strategy>,
     pub judge_model: String,
-    /// Questions answered at the same time, after the first one (which warms the cache).
+    /// Questions answered at the same time.
     pub concurrency: usize,
 }
 
-/// One question answered by one strategy and graded.
+/// One question answered and graded.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Graded {
     pub id: String,
@@ -32,7 +35,8 @@ pub struct Graded {
     pub split: String,
     pub lang: String,
     pub question: String,
-    pub strategy: Strategy,
+    /// Which run it belongs to (a column of the report).
+    pub run: String,
     pub answer: Option<String>,
     pub refused: bool,
     pub verdict: Option<Verdict>,
@@ -41,10 +45,9 @@ pub struct Graded {
     pub verified_citations: usize,
     /// A verified citation points at an expected document.
     pub cites_expected: bool,
-    /// Expected documents among the retrieved chunks (not for full context).
+    /// Expected documents among the documents the harness consulted.
     pub retrieval_recall: Option<f64>,
-    /// 1-based position of the first retrieved chunk of an expected document (not for full
-    /// context).
+    /// 1-based position, in the order consulted, of the first expected document.
     pub first_relevant: Option<usize>,
     pub rounds: u32,
     pub tool_calls: usize,
@@ -62,76 +65,41 @@ impl Graded {
     }
 }
 
-/// Citation → text, for the excerpts the judge sees. A document-level citation
-/// (`repo/path@version`) resolves to the document's chunks in order.
-pub struct Excerpts {
-    chunks: Vec<(String, String)>,
-    by_citation: HashMap<String, usize>,
-}
-
-impl Excerpts {
-    pub fn new(hits: &[Hit]) -> Self {
-        let chunks: Vec<(String, String)> = hits
-            .iter()
-            .map(|h| (h.citation.clone(), h.content.clone()))
-            .collect();
-        let by_citation = chunks
-            .iter()
-            .enumerate()
-            .map(|(i, (c, _))| (c.clone(), i))
-            .collect();
-        Self {
-            chunks,
-            by_citation,
-        }
-    }
-
-    pub fn text(&self, citation: &str) -> Option<String> {
-        if let Some(i) = self.by_citation.get(citation) {
-            return Some(self.chunks[*i].1.clone());
-        }
-        let (document, version) = citation.rsplit_once('@')?;
-        let prefix = format!("{document}#");
-        let suffix = format!("@{version}");
-        let parts: Vec<&str> = self
-            .chunks
-            .iter()
-            .filter(|(c, _)| c.starts_with(&prefix) && c.ends_with(&suffix))
-            .map(|(_, t)| t.as_str())
-            .collect();
-        (!parts.is_empty()).then(|| parts.join("\n\n"))
-    }
-}
-
 fn retrieval(question: &Question, answer: &Answer) -> (Option<f64>, Option<usize>) {
-    if answer.strategy == Strategy::FullContext || question.expected.is_empty() {
+    if question.expected.is_empty() {
         return (None, None);
     }
-    let retrieved: Vec<&str> = answer
-        .retrieved
-        .iter()
-        .map(|r| r.citation.as_str())
-        .collect();
     let found = question
         .expected
         .iter()
-        .filter(|e| retrieved.iter().any(|c| matches_citation(e, c)))
+        .filter(|e| {
+            answer
+                .consulted
+                .iter()
+                .any(|c| matches_citation(e, &format!("{c}@v")))
+        })
         .count();
-    let first = retrieved
+    let first = answer
+        .consulted
         .iter()
-        .position(|c| question.expected.iter().any(|e| matches_citation(e, c)))
+        .position(|c| {
+            question
+                .expected
+                .iter()
+                .any(|e| matches_citation(e, &format!("{c}@v")))
+        })
         .map(|i| i + 1);
     (Some(super::ratio(found, question.expected.len())), first)
 }
 
-fn failed(question: &Question, strategy: Strategy, latency_ms: u64, error: String) -> Graded {
+fn failed(question: &Question, latency_ms: u64, error: String) -> Graded {
     Graded {
         id: question.id.clone(),
         category: question.category.clone(),
         split: question.split.clone(),
         lang: question.lang.clone(),
         question: question.question.clone(),
-        strategy,
+        run: RUN.to_owned(),
         answer: None,
         refused: false,
         verdict: None,
@@ -152,26 +120,30 @@ fn failed(question: &Question, strategy: Strategy, latency_ms: u64, error: Strin
     }
 }
 
-/// Answers and grades one question. Errors other than a missing or rejected key are recorded
-/// on the result instead of stopping the run.
-async fn one<P: Provider, J: Provider, L: Library>(
-    answerer: &P,
-    judge_provider: &J,
-    library: &L,
+fn fatal(error: &HarnessError) -> bool {
+    matches!(
+        error,
+        HarnessError::Llm(LlmError::MissingKey | LlmError::Rejected { .. })
+            | HarnessError::Start { .. }
+    )
+}
+
+/// Answers and grades one question. Errors other than a missing or rejected credential, or a
+/// harness that cannot start, are recorded on the result instead of stopping the run.
+async fn one<J: Provider>(
+    kb: &Kb,
     config: &LlmConfig,
+    judge_provider: &J,
     judge_model: &str,
-    excerpts: &Excerpts,
     question: &Question,
-) -> Result<Graded, LlmError> {
+) -> Result<Graded, HarnessError> {
     let started = Instant::now();
-    let asked = agent::ask(Some(answerer), library, config, &question.question).await;
+    let asked = harness::answer(kb, config, &question.question).await;
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let answer = match asked {
         Ok(answer) => answer,
-        Err(AgentError::Llm(e @ (LlmError::MissingKey | LlmError::Rejected { .. }))) => {
-            return Err(e);
-        }
-        Err(e) => return Ok(failed(question, config.strategy, latency_ms, e.to_string())),
+        Err(e) if fatal(&e) => return Err(e),
+        Err(e) => return Ok(failed(question, latency_ms, e.to_string())),
     };
     let verified: Vec<&str> = answer
         .citations
@@ -186,7 +158,7 @@ async fn one<P: Provider, J: Provider, L: Library>(
         answer: answer.answer.clone(),
         excerpts: verified
             .iter()
-            .filter_map(|c| excerpts.text(c).map(|t| ((*c).to_owned(), t)))
+            .filter_map(|c| kb.excerpt(c).map(|t| ((*c).to_owned(), t)))
             .collect(),
     };
     let (retrieval_recall, first_relevant) = retrieval(question, &answer);
@@ -197,7 +169,7 @@ async fn one<P: Provider, J: Provider, L: Library>(
         split: question.split.clone(),
         lang: question.lang.clone(),
         question: question.question.clone(),
-        strategy: answer.strategy,
+        run: RUN.to_owned(),
         answer: Some(answer.answer.clone()),
         refused: answer.refused,
         verdict: None,
@@ -209,7 +181,7 @@ async fn one<P: Provider, J: Provider, L: Library>(
             .any(|c| question.expected.iter().any(|e| matches_citation(e, c))),
         retrieval_recall,
         first_relevant,
-        rounds: answer.rounds,
+        rounds: answer.turns,
         tool_calls: answer.tool_calls.len(),
         usage: answer.usage,
         // The harness reports its own cost (several models may answer inside it).
@@ -232,70 +204,54 @@ async fn one<P: Provider, J: Provider, L: Library>(
             graded.judge_cost_usd = pricing::cost(judge_model, &usage);
             graded.judge_usage = usage;
         }
-        Err(e @ (LlmError::MissingKey | LlmError::Rejected { .. })) => return Err(e),
+        Err(e @ (LlmError::MissingKey | LlmError::Rejected { .. })) => return Err(e.into()),
         Err(e) => graded.error = Some(format!("judge: {e}")),
     }
     Ok(graded)
 }
 
-/// Runs `questions` through every strategy in `options`.
-pub async fn run<'q, P: Provider, J: Provider, L: Library>(
-    answerer: &P,
-    judge_provider: &J,
-    library: &L,
-    config: &LlmConfig,
-    questions: &'q [Question],
-    options: &Options,
-) -> Result<Vec<Graded>, AgentError> {
-    let excerpts = Excerpts::new(&library.all_chunks().await.map_err(AgentError::Library)?);
-    let mut results = Vec::new();
-    for strategy in &options.strategies {
-        let mut config = config.clone();
-        config.strategy = *strategy;
-        let config = &config;
-        let excerpts = &excerpts;
-        let grade = |question: &'q Question| {
-            one(
-                answerer,
-                judge_provider,
-                library,
-                config,
-                &options.judge_model,
-                excerpts,
-                question,
-            )
-        };
-        let Some((first, rest)) = questions.split_first() else {
-            break;
-        };
-        // The first question alone, so the others read the cache it writes.
-        let graded = grade(first).await?;
-        tracing::info!(
-            "{} {}: {:?}",
-            strategy_name(*strategy),
-            graded.id,
-            graded.verdict
-        );
-        results.push(graded);
-        let mut stream = futures_util::stream::iter(rest)
-            .map(grade)
-            .buffered(options.concurrency.max(1));
-        while let Some(graded) = stream.next().await {
-            let graded = graded?;
-            tracing::info!(
-                "{} {}: {:?}",
-                strategy_name(*strategy),
-                graded.id,
-                graded.verdict
-            );
-            results.push(graded);
-        }
-    }
-    Ok(results)
+/// Today's date in UTC, `YYYY-MM-DD` (the civil-from-days algorithm; no date library needed).
+fn today() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    civil(i64::try_from(secs / 86_400).unwrap_or(0))
 }
 
-pub fn strategy_name(strategy: Strategy) -> &'static str {
-    strategy.name()
+/// Days since 1970-01-01 as `YYYY-MM-DD`.
+fn civil(days: i64) -> String {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Runs `questions` through the harness and grades each answer.
+pub async fn run<'q, J: Provider>(
+    kb: &Kb,
+    config: &LlmConfig,
+    judge_provider: &J,
+    questions: &'q [Question],
+    options: &Options,
+) -> Result<Vec<Graded>, HarnessError> {
+    let grade =
+        |question: &'q Question| one(kb, config, judge_provider, &options.judge_model, question);
+    let mut results = Vec::with_capacity(questions.len());
+    let mut stream = futures_util::stream::iter(questions)
+        .map(grade)
+        .buffered(options.concurrency.max(1));
+    while let Some(graded) = stream.next().await {
+        let graded = graded?;
+        tracing::info!("{}: {:?}", graded.id, graded.verdict);
+        results.push(graded);
+    }
+    Ok(results)
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -321,9 +277,9 @@ impl Slice {
     }
 }
 
-/// The figures for one strategy.
+/// The figures for one run.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
-pub struct StrategySummary {
+pub struct Summary {
     pub questions: usize,
     pub errors: usize,
     /// In-scope questions: correct, partial, incorrect.
@@ -381,12 +337,12 @@ fn sum_costs<'a>(costs: impl Iterator<Item = Option<f64>> + 'a) -> Option<f64> {
     costs.sum()
 }
 
-/// Summarizes one strategy's results.
-pub fn summarize(results: &[&Graded]) -> StrategySummary {
-    let mut summary = StrategySummary {
+/// Summarizes one run's results.
+pub fn summarize(results: &[&Graded]) -> Summary {
+    let mut summary = Summary {
         questions: results.len(),
         errors: results.iter().filter(|r| r.error.is_some()).count(),
-        ..StrategySummary::default()
+        ..Summary::default()
     };
     let (mut facts, mut present) = (0, 0);
     let (mut citations, mut verified) = (0, 0);
@@ -479,26 +435,28 @@ pub struct AnswerReport {
     pub effort: String,
     pub judge_model: String,
     pub golden: String,
-    pub strategies: BTreeMap<String, StrategySummary>,
+    /// One column per run label.
+    pub runs: BTreeMap<String, Summary>,
     pub results: Vec<Graded>,
 }
 
 impl AnswerReport {
     pub fn new(config: &LlmConfig, judge_model: &str, golden: &str, results: Vec<Graded>) -> Self {
-        let mut strategies = BTreeMap::new();
-        for strategy in Strategy::ALL {
-            let of: Vec<&Graded> = results.iter().filter(|r| r.strategy == strategy).collect();
-            if !of.is_empty() {
-                strategies.insert(strategy_name(strategy).to_owned(), summarize(&of));
-            }
+        let mut runs = BTreeMap::new();
+        let mut labels: Vec<&str> = results.iter().map(|r| r.run.as_str()).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        for label in labels {
+            let of: Vec<&Graded> = results.iter().filter(|r| r.run == label).collect();
+            runs.insert(label.to_owned(), summarize(&of));
         }
         Self {
-            date: chrono::Utc::now().format("%Y-%m-%d").to_string(),
+            date: today(),
             model: config.model.clone(),
             effort: config.effort.clone(),
             judge_model: judge_model.to_owned(),
             golden: golden.to_owned(),
-            strategies,
+            runs,
             results,
         }
     }
@@ -508,11 +466,7 @@ impl AnswerReport {
         reason = "one table after another; splitting it hides the layout"
     )]
     pub fn markdown(&self) -> String {
-        // Columns in the order of Strategy::ALL, not alphabetical.
-        let names: Vec<&String> = Strategy::ALL
-            .iter()
-            .filter_map(|s| self.strategies.get_key_value(s.name()).map(|(k, _)| k))
-            .collect();
+        let names: Vec<&String> = self.runs.keys().collect();
         let mut out = format!(
             "# Answer evaluation, {}\n\nModel `{}` (effort `{}`), judge `{}`, dataset `{}`.\n\n",
             self.date, self.model, self.effort, self.judge_model, self.golden
@@ -528,10 +482,10 @@ impl AnswerReport {
             }
             out.push('\n');
         };
-        let row = |out: &mut String, label: &str, f: &dyn Fn(&StrategySummary) -> String| {
+        let row = |out: &mut String, label: &str, f: &dyn Fn(&Summary) -> String| {
             let _ = write!(out, "| {label} |");
             for name in &names {
-                let _ = write!(out, " {} |", f(&self.strategies[*name]));
+                let _ = write!(out, " {} |", f(&self.runs[*name]));
             }
             out.push('\n');
         };
@@ -622,36 +576,31 @@ impl AnswerReport {
             )
         });
         out.push('\n');
-        let slices =
-            |out: &mut String,
-             title: &str,
-             pick: &dyn Fn(&StrategySummary) -> &BTreeMap<String, Slice>| {
-                let mut keys: Vec<&String> = self
-                    .strategies
-                    .values()
-                    .flat_map(|s| pick(s).keys())
-                    .collect();
-                keys.sort();
-                keys.dedup();
-                let _ = writeln!(out, "## In-scope correct by {title}\n");
-                header(out, title);
-                for key in keys {
-                    row(out, key, &|s| {
-                        pick(s).get(key).map_or_else(
-                            || "n/a".to_owned(),
-                            |slice| {
-                                format!(
-                                    "{} ({}/{})",
-                                    pct(slice.accuracy()),
-                                    slice.correct,
-                                    slice.questions
-                                )
-                            },
-                        )
-                    });
-                }
-                out.push('\n');
-            };
+        let slices = |out: &mut String,
+                      title: &str,
+                      pick: &dyn Fn(&Summary) -> &BTreeMap<String, Slice>| {
+            let mut keys: Vec<&String> = self.runs.values().flat_map(|s| pick(s).keys()).collect();
+            keys.sort();
+            keys.dedup();
+            let _ = writeln!(out, "## In-scope correct by {title}\n");
+            header(out, title);
+            for key in keys {
+                row(out, key, &|s| {
+                    pick(s).get(key).map_or_else(
+                        || "n/a".to_owned(),
+                        |slice| {
+                            format!(
+                                "{} ({}/{})",
+                                pct(slice.accuracy()),
+                                slice.correct,
+                                slice.questions
+                            )
+                        },
+                    )
+                });
+            }
+            out.push('\n');
+        };
         slices(&mut out, "category", &|s| &s.by_category);
         slices(&mut out, "language", &|s| &s.by_lang);
         slices(&mut out, "split", &|s| &s.by_split);
@@ -672,7 +621,7 @@ impl AnswerReport {
                     out,
                     "- **{}** ({}, {}, {}): {}",
                     r.id,
-                    strategy_name(r.strategy),
+                    r.run.as_str(),
                     r.category,
                     verdict,
                     r.question
@@ -726,7 +675,7 @@ impl AnswerReport {
                     out,
                     "- **{}** ({}): {}",
                     r.id,
-                    strategy_name(r.strategy),
+                    r.run.as_str(),
                     j.unsupported.join("; ").replace('\n', " ")
                 );
             }
@@ -750,8 +699,9 @@ impl Duration {
 mod tests {
     use super::*;
     use crate::eval::judge::{FactCheck, ForbiddenCheck};
+    use std::collections::HashMap;
 
-    fn graded(id: &str, category: &str, strategy: Strategy, verdict: Verdict) -> Graded {
+    fn graded(id: &str, category: &str, run: &str, verdict: Verdict) -> Graded {
         let mut g = failed(
             &Question {
                 id: id.into(),
@@ -764,10 +714,10 @@ mod tests {
                 lang: "en".into(),
                 evidence: None,
             },
-            strategy,
             1000,
             String::new(),
         );
+        g.run = run.to_owned();
         g.error = None;
         g.verdict = Some(verdict);
         g.refused = category == "out-of-scope";
@@ -796,12 +746,19 @@ mod tests {
     }
 
     #[test]
+    fn days_become_dates() {
+        assert_eq!(civil(0), "1970-01-01");
+        assert_eq!(civil(11_016), "2000-02-29");
+        assert_eq!(civil(20_788), "2026-12-01");
+    }
+
+    #[test]
     fn the_summary_separates_in_scope_and_out_of_scope() {
         let results = [
-            graded("a", "single-fact", Strategy::Agentic, Verdict::Correct),
-            graded("b", "single-fact", Strategy::Agentic, Verdict::Partial),
-            graded("c", "multi-hop", Strategy::Agentic, Verdict::Incorrect),
-            graded("d", "out-of-scope", Strategy::Agentic, Verdict::Correct),
+            graded("a", "single-fact", "harness", Verdict::Correct),
+            graded("b", "single-fact", "harness", Verdict::Partial),
+            graded("c", "multi-hop", "harness", Verdict::Incorrect),
+            graded("d", "out-of-scope", "harness", Verdict::Correct),
         ];
         let refs: Vec<&Graded> = results.iter().collect();
         let s = summarize(&refs);
@@ -818,7 +775,7 @@ mod tests {
     }
 
     #[test]
-    fn the_report_compares_strategies_and_lists_misses() {
+    fn the_report_compares_runs_and_lists_misses() {
         let config = crate::config::Config::from_map(&HashMap::new())
             .unwrap()
             .llm;
@@ -827,44 +784,13 @@ mod tests {
             "claude-haiku-5-5",
             "eval/golden.yaml",
             vec![
-                graded("a", "single-fact", Strategy::Agentic, Verdict::Correct),
-                graded("a", "single-fact", Strategy::FullContext, Verdict::Partial),
+                graded("a", "single-fact", "harness", Verdict::Correct),
+                graded("a", "single-fact", "other", Verdict::Partial),
             ],
         );
         let md = report.markdown();
-        assert!(md.contains("| Metric | agentic | full-context |"), "{md}");
-        assert!(
-            md.contains("**a** (full-context, single-fact, partial)"),
-            "{md}"
-        );
+        assert!(md.contains("| Metric | harness | other |"), "{md}");
+        assert!(md.contains("**a** (other, single-fact, partial)"), "{md}");
         assert!(md.contains("## Claims the cited excerpts do not support"));
-    }
-
-    #[test]
-    fn document_citations_resolve_to_all_their_chunks() {
-        let hit = |c: &str, t: &str| Hit {
-            chunk_id: 0,
-            repo: String::new(),
-            path: String::new(),
-            title: String::new(),
-            heading_path: vec![],
-            anchor: String::new(),
-            version: String::new(),
-            citation: c.into(),
-            content: t.into(),
-            token_count: 0,
-            score: 0.0,
-            text_rank: None,
-            identifier_rank: None,
-        };
-        let excerpts = Excerpts::new(&[
-            hit("r/a.md#x@v1", "one"),
-            hit("r/a.md#y@v1", "two"),
-            hit("r/b.md@v1", "three"),
-        ]);
-        assert_eq!(excerpts.text("r/a.md#y@v1").as_deref(), Some("two"));
-        assert_eq!(excerpts.text("r/a.md@v1").as_deref(), Some("one\n\ntwo"));
-        assert_eq!(excerpts.text("r/b.md@v1").as_deref(), Some("three"));
-        assert_eq!(excerpts.text("r/c.md@v1"), None);
     }
 }

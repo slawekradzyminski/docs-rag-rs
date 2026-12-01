@@ -20,17 +20,7 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:19.0-trixie@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
     env:
-      # The integration tests use this server instead of starting their own container.
-      TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432
       CI: "true"
     steps:
       - uses: actions/checkout@v7.0.1
@@ -43,16 +33,8 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --locked
-      - name: Retrieval evaluation (keyless gate)
-        # Fetches every repository of corpus.toml at its ref, indexes it and fails when
-        # recall@10 over the golden dataset drops below 0.85.
-        env:
-          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-          RAG_LOG: warn
-        run: |
-          cargo run --locked -- ingest
-          cargo run --locked -- eval --retrieval-only --min-recall10 0.85
       - name: Build runtime image
+        # Also builds the knowledge base from corpus.toml and fetches the pinned claude CLI.
         run: docker build --tag docs-rag-rs:ci .
       - name: Container contract
         run: scripts/container-smoke.sh docs-rag-rs:ci

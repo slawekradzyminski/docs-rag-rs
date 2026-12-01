@@ -1,116 +1,56 @@
 # docs-rag-rs: implementation plan
 
-A retrieval-augmented question-answering service over the documentation of
-every awesome-localstack project. It runs only on a student's local stack,
-needs the student's own Anthropic API key, and doubles as a system under test
-for LLM-testing lessons. The architecture decision is in
-[adr-10-draft.md](adr-10-draft.md); this file is the build plan.
+A question-answering service over every awesome-localstack repository. It runs only on a
+student's local stack, needs the student's own Anthropic API key, and doubles as a system under
+test for LLM-testing lessons. The architecture decision is in [adr-10-draft.md](adr-10-draft.md);
+this file is the build plan.
 
-Status: planned 2026-12-01. Progress is noted under each phase.
+Status: planned 2026-12-01. Phases 0–5 built a PostgreSQL index with a retrieval loop of our own.
+After the phase 5 evaluation, the **harness rebuild (phase 5b)** replaced it: Claude Code answers
+over a knowledge base of plain files. The phase notes below keep the history; "Shape" describes
+the current design.
 
 ## Ground rules
 
-- **Stay out of the Rust migration's way.** The backend swap (awesome-localstack
-  PR on branch `backend-rs-swap`) and the jms-email-consumer migration run in
-  parallel. This project lives in its own repository and touches
-  awesome-localstack only in phase 4 and phase 6, on a branch cut from
-  `origin/main`, never from a migration branch, and never in files those
-  branches change (`docker-compose.yml`, `lightweight-docker-compose.yml`,
-  Ansible, release-train scripts).
-- **Conventions of the Rust services.** Copy them from payment-service-rs and
-  notification-service-rs: `rust-version` 1.100 in `rust-toolchain.toml`,
-  sqlx 0.9, the shared lint block with per-item `#[expect(reason)]`,
-  cargo-deny, Dependabot (cargo, actions, docker; weekly, grouped), a
-  `healthcheck` subcommand, a distroless image, and a test Postgres from
-  `TEST_DATABASE_URL` or the production `postgres:16.14-bookworm` digest on a
-  random port (skipped locally, required under CI). Run cargo with
-  `PATH=/opt/homebrew/opt/rustup/bin:$PATH`, because Homebrew's `rust` shadows
-  rustup and ignores the pinned toolchain.
-- **Verify like CI before any push.** Linux build in Docker, the image built
-  and smoke-tested, the integration tests against a real Postgres.
-- **Keys.** `ANTHROPIC_API_KEY` only from the environment; never logged,
-  never in an image, a Compose file or a test fixture. Locally:
-  `ANTHROPIC_API_KEY=$WAITCHER_ANTHROPIC_API_KEY`. CI never needs a key.
-- **No mutation testing.** Gates are the crate's own tests, the keyless
-  retrieval evaluation, and (from phase 4) the Compose profile run.
+- **Stay out of the Rust migration's way.** This project lives in its own repository. It touches
+  awesome-localstack only:
+  - in phases 4 and 6;
+  - on a branch cut from `origin/main`, never from a migration branch;
+  - never in the files those branches change: `docker-compose.yml`,
+    `lightweight-docker-compose.yml`, Ansible, the release-train scripts.
+- **Conventions of the Rust services:** `rust-toolchain.toml`, the shared lint block with
+  per-item `#[expect(reason)]`, cargo-deny, Dependabot, and a distroless image. Run cargo with
+  `PATH=/opt/homebrew/opt/rustup/bin:$PATH`.
+- **Verify like CI before any push:** the Linux build in Docker, and the image built and
+  smoke-tested.
+- **Keys.** `ANTHROPIC_API_KEY` comes only from the environment. It is never logged, and never in
+  an image, a Compose file or a test fixture. CI never needs a key.
+- **No mutation testing.**
 
-## Shape
+## Shape (after phase 5b)
 
-One binary, `docs-rag`, with subcommands:
+One binary, `docs-rag`:
 
 | Subcommand | Purpose |
 | --- | --- |
-| `ingest` | Build the index from the corpus manifest |
-| `search "<query>"` | Ranked chunks with citations, no model |
-| `ask "<question>"` | Answer with citations (`--mode llm\|mock`, `--strategy agentic\|full-context`) |
-| `mcp` | MCP server over stdio |
-| `serve` | HTTP API: `POST /ask`, `GET /search`, `GET /sources`, `GET /health` |
-| `eval` | Run the golden dataset and print a report |
-| `healthcheck` | Container healthcheck |
+| `build` | Fetch every repository of `corpus.toml` at its ref; copy its text files to the knowledge base with `INDEX.md` and `sources.json` |
+| `ask "<question>"` | Claude Code (`claude -p`, tools `Read`, `Grep`, `Glob`) answers over the knowledge base, with checked citations; `--mode mock` quotes lines instead |
+| `mcp` | MCP over stdio: `ask`, and the keyless `search_docs`, `read_document`, `list_sources` |
+| `search`, `sources`, `read` | Keyless access from the CLI |
+| `eval` | The golden dataset through the harness, graded by an LLM judge; `--search-only`, `--judge-check` |
 
-`lsrag` is a shell alias for `docker compose run --rm docs-rag`, or the
-binary itself when built locally.
+Modules:
+- `corpus`: the manifest, fetching and file selection;
+- `kb`: build, open, sections and citations;
+- `harness`: running `claude -p` and reading its event stream;
+- `answer`: citation checking, refusals and the mock answer;
+- `search`: keyless BM25;
+- `mcp`;
+- `eval`;
+- `llm`: the Messages API client and pricing, for the judge.
 
-Crates (check the current versions when starting): axum and tower-http for
-HTTP, sqlx for Postgres, clap for the CLI, reqwest for the Anthropic Messages
-API (there is no official Rust SDK; tool use and prompt caching are plain
-JSON), rmcp (the official Rust MCP SDK) for the MCP server,
-pulldown-cmark for Markdown chunking, tracing with an OTLP exporter for
-traces.
-
-Modules: `corpus` (manifest, fetch, chunk), `index` (Postgres schema,
-search), `llm` (provider trait; `anthropic`, `mock`), `agent` (the tool loop,
-citations, refusal), `api`, `mcp`, `eval`.
-
-## Corpus
-
-`corpus.toml` lists each repository, the git ref and include and exclude
-globs. The refs come from the image pins of the current release train, so the
-index matches what the stack runs.
-
-| Repository | Include |
-| --- | --- |
-| awesome-localstack | `README.md`, `AGENTS.md`, `docs/**/*.md`, `docs-site/docs/**/*.md`, `docker-compose*.yml` |
-| backend-rs, warehouse-service-rs, payment-service-rs, notification-service-rs, ollama-mock-rs | `README.md`, `AGENTS.md`, `docs/**/*.md`, OpenAPI specs |
-| vite-react-frontend | `README.md`, `AGENTS.md`, `docs/**/*.md` |
-| awesome-localstack-e2e-tests | `README.md`, `AGENTS.md` |
-| jms-email-consumer (or its Rust port) | `README.md`, `docs/**/*.md` |
-
-Always excluded: `.env*`, `**/secrets/**`, Vault and Ansible vault files,
-anything matching a key pattern (the ingester refuses a chunk that looks like
-a credential and names the file).
-
-Chunking: split by Markdown heading; a chunk keeps its heading path; long
-sections split at paragraph boundaries around 400–800 tokens; Compose and
-OpenAPI files chunk per service or per path. Each chunk's indexed text starts
-with a context line: `repo · path · heading path · version`.
-
-## Storage
-
-A database `docs_rag` on the existing PostgreSQL server with its own role
-(ADR 4). Tables: `sources` (repo, ref, commit, ingested_at), `documents`
-(path, title), `chunks` (heading path, text, `tsvector` with a GIN index,
-token count). `pg_trgm` on the heading path and text helps identifiers such
-as `EVENTS_TRANSPORT` or `card-refund.requested` that the English text
-configuration splits badly. Search = `websearch_to_tsquery` ranked by
-`ts_rank_cd`, merged with trigram matches by reciprocal rank fusion. A
-`vector` column comes only in phase 7.
-
-## Answering
-
-- **Agentic (default).** System prompt plus tools `search_docs(query, repo?,
-  limit?)`, `read_document(repo, path, heading?)` and `list_sources()`. The
-  loop allows up to six tool rounds, then forces an answer. The model must
-  cite `[repo/path#heading@version]` for each claim; the service checks that
-  every cited chunk was actually retrieved in this conversation and drops or
-  flags citations that were not. With no supporting chunk the answer is a
-  refusal saying which sources were searched.
-- **Full-context.** The whole corpus in one cached system prompt (prompt
-  caching), same citation rules. A baseline to compare against.
-- **Mock.** No model: retrieval only, the top chunks quoted with citations.
-- Default model `claude-sonnet-5-5`, configurable with `RAG_MODEL`;
-  temperature 0. The response always carries the retrieved chunks with
-  scores, the tool calls, token usage, the model and a trace id.
+The image carries the knowledge base (`/kb`) and Claude Code's native Linux build, pinned and
+checked against the release checksum.
 
 ## Phases
 
@@ -271,23 +211,61 @@ under `eval/reports/`.
   held-out ones and 0.571 on Polish ones. The agent compensates by searching again. The CI gate is
   now a regression gate on the tuning split. The run cost about $14 in API usage.
 
+### Phase 5b: harness rebuild
+
+Replace our own retrieval with a harness, as decided after the phase 5 report: no PostgreSQL,
+no index. The knowledge base is the stack's repositories as plain files, and Claude Code answers
+over them through the CLI and MCP. Exit:
+- the knowledge base is built in the image;
+- `ask` answers with checked citations;
+- the container contract passes with the bundled Claude Code;
+- the awesome-localstack overlay is updated.
+
+**Done 2026-12-01.**
+- **`build`:** every repository whole, at its ref.
+  - What goes in: all text files, including code.
+  - What stays out: `.env*`, secrets, Vault files, keys, binaries, files over 512 KB, and files
+    that look like credentials.
+  - The result: 9 repositories, 1,475 files, 13 MB. `INDEX.md` (54 KB) lists every Markdown
+    document with its section anchors and counts the other files by folder.
+- **`harness`:** `claude -p` with these settings:
+  - `--output-format stream-json`;
+  - only `Read`, `Grep` and `Glob`;
+  - `--strict-mcp-config` and no setting sources;
+  - `--max-budget-usd` (`RAG_MAX_BUDGET_USD`, 1 by default);
+  - an empty child environment plus one credential: `ANTHROPIC_API_KEY` with `--bare`, or
+    `CLAUDE_CODE_OAUTH_TOKEN`, or the CLI's own login.
+- **Citations** are checked against the files the harness read or found, and against their
+  versions. Unverified citations are dropped; an answer with none left becomes a refusal.
+- **Interfaces:**
+  - the MCP tools `ask`, `search_docs`, `read_document` and `list_sources`;
+  - the keyless search, now BM25 over the files (recall@10 0.83 against 0.80 for the old
+    PostgreSQL search; not tuned further, the harness searches by itself);
+  - the CLI `search`, `sources`, `read` and `ask --mode mock`.
+- **Removed:** PostgreSQL, sqlx and the migrations, the HTTP API, the agentic, single-shot and
+  full-context strategies, and chrono, together with its advisory exception.
+- **The image** is 519 MB unpacked: Claude Code 2.1.311 is in it, pinned with a SHA-256 per
+  architecture. The container contract runs keyless and checks that the bundled Claude Code runs,
+  names a missing key and is rejected over TLS with an invalid one.
+- **Tests:** 79 tests with a fake `claude` script and a fake Messages API; none needs a key,
+  Docker or a database.
+
 ### Phase 6: the testing lab
 
-Fault switches, documented like the fault-injection lab: `RAG_TOP_K`,
-`RAG_STRATEGY`, `RAG_MAX_ROUNDS`, a stale index from an older release
-(`RAG_INDEX_VERSION`), citation checking off, and an opt-in poisoned document
-carrying a prompt injection (linked from the security testing lab). Each
-switch gets an exercise with an expected observable effect. A docs-site page
-for testers with exercises in promptfoo or pytest, plus an example of testing
-it through MCP. Exit: every switch measurably moves at least one metric of
-the evaluation.
+Fault switches, documented like the fault-injection lab:
+- `RAG_MODEL`, `RAG_EFFORT` and `RAG_MAX_BUDGET_USD`;
+- citation checking off;
+- a stale knowledge base from an older release;
+- an opt-in poisoned document carrying a prompt injection, linked from the security testing lab.
 
-### Phase 7 (optional): embeddings
+Each switch gets an exercise with an expected observable effect. A docs-site page for testers
+gives exercises in promptfoo or pytest, plus an example of testing the service through MCP.
+Exit: every switch measurably moves at least one metric of the evaluation.
 
-A small local embedding model inside the container (ONNX, e.g. a bge-small
-class model), a pgvector column, hybrid ranking. Exit: the evaluation report
-shows whether it beats keyword search plus agentic retrieval, and the default
-stays whichever wins.
+### Phase 7: dropped
+
+Embeddings were the next step for our own retrieval. With the harness searching the files
+itself, nothing measured calls for them.
 
 ## Open questions for the user
 

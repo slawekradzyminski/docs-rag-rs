@@ -1,17 +1,14 @@
-//! docs-rag: retrieval-augmented question answering over the awesome-localstack documentation.
-//! One core (index, retrieval, the answering agent) behind three thin interfaces: the CLI, an
-//! MCP server over stdio and an HTTP API on a local port.
+//! docs-rag: questions about the awesome-localstack documentation, answered with citations by a
+//! harness (Claude Code) over a knowledge base of plain files. No database, no index: `build`
+//! assembles the knowledge base, `ask` and the MCP server answer from it.
 
-pub mod agent;
-pub mod api;
+pub mod answer;
 pub mod config;
 pub mod corpus;
-pub mod db;
 pub mod eval;
 pub mod harness;
-pub mod health;
-pub mod index;
+pub mod kb;
 pub mod llm;
 pub mod logging;
 pub mod mcp;
-pub mod snapshot;
+pub mod search;

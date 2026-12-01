@@ -1,10 +1,10 @@
-//! The corpus: the manifest (`corpus.toml`), fetching each repository at its ref, selecting files
-//! by the allowlist and chunking them.
+//! The corpus: the manifest (`corpus.toml`), fetching each repository at its ref and selecting
+//! its files (every file unless the manifest narrows it, never secrets). `kb` turns the
+//! selection into the knowledge base.
 
 pub mod chunk;
 pub mod fetch;
 pub mod secrets;
-pub mod spec;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 
-pub use chunk::{Chunk, Parsed};
+/// Folders never walked: version control, dependencies and build output.
+const SKIPPED_DIRS: [&str; 6] = [".git", "node_modules", "target", "dist", "build", ".venv"];
 
 /// Excluded whatever a manifest lists: environment files, secrets, Vault and Ansible vault files.
 pub const ALWAYS_EXCLUDED: [&str; 8] = [
@@ -52,6 +53,8 @@ pub struct RepoSpec {
     pub url: String,
     #[serde(rename = "ref")]
     pub git_ref: String,
+    /// Globs of the files to take; every file when absent.
+    #[serde(default = "everything")]
     pub include: Vec<String>,
     #[serde(default)]
     pub exclude: Vec<String>,
@@ -91,66 +94,8 @@ impl Manifest {
     }
 }
 
-/// What a file is, which decides how it is chunked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    Markdown,
-    Compose,
-    OpenApi,
-}
-
-impl Kind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Markdown => "markdown",
-            Self::Compose => "compose",
-            Self::OpenApi => "openapi",
-        }
-    }
-
-    fn of(path: &str) -> Option<Self> {
-        let extension = Path::new(path)
-            .extension()?
-            .to_string_lossy()
-            .to_ascii_lowercase();
-        match extension.as_str() {
-            "md" => Some(Self::Markdown),
-            "yml" | "yaml" => Some(Self::Compose),
-            "json" => Some(Self::OpenApi),
-            _ => None,
-        }
-    }
-}
-
-/// One file of a repository, chunked.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Document {
-    pub path: String,
-    pub kind: Kind,
-    pub parsed: Parsed,
-}
-
-/// A chunk left out because it looked like a credential.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refused {
-    pub path: String,
-    pub heading: String,
-    pub kind: &'static str,
-}
-
-/// A repository checked out at its ref and read.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Source {
-    pub spec: RepoSpec,
-    pub commit: String,
-    pub version: String,
-    pub documents: Vec<Document>,
-    /// Reported at ingest; not part of a snapshot.
-    #[serde(skip)]
-    pub refused: Vec<Refused>,
-    #[serde(skip)]
-    pub skipped: Vec<(String, String)>,
+fn everything() -> Vec<String> {
+    vec!["**".to_owned()]
 }
 
 fn glob_set(repo: &str, globs: &[String]) -> Result<GlobSet, CorpusError> {
@@ -183,7 +128,7 @@ pub fn select_files(root: &Path, spec: &RepoSpec) -> Result<Vec<String>, CorpusE
     let mut files = Vec::new();
     for entry in walkdir::WalkDir::new(root)
         .into_iter()
-        .filter_entry(|e| e.file_name() != ".git" && e.file_name() != "node_modules")
+        .filter_entry(|e| !SKIPPED_DIRS.iter().any(|d| e.file_name() == *d))
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_file())
     {
@@ -199,63 +144,6 @@ pub fn select_files(root: &Path, spec: &RepoSpec) -> Result<Vec<String>, CorpusE
     Ok(files)
 }
 
-/// Reads and chunks the selected files of a checked-out repository.
-pub fn read_source(root: &Path, spec: &RepoSpec, commit: &str) -> Result<Source, CorpusError> {
-    let mut documents = Vec::new();
-    let mut refused = Vec::new();
-    let mut skipped = Vec::new();
-    for path in select_files(root, spec)? {
-        let Some(kind) = Kind::of(&path) else {
-            skipped.push((path, "unsupported file type".to_owned()));
-            continue;
-        };
-        let full = root.join(&path);
-        let text = std::fs::read_to_string(&full).map_err(|source| CorpusError::Read {
-            path: full.display().to_string(),
-            source,
-        })?;
-        let file_name = path.rsplit('/').next().unwrap_or(&path);
-        let parsed = match kind {
-            Kind::Markdown => chunk::markdown(&text, file_name),
-            Kind::Compose => spec::compose(&text, file_name),
-            Kind::OpenApi => match spec::openapi(&text, file_name) {
-                Ok(parsed) => parsed,
-                Err(error) => {
-                    skipped.push((path, format!("not an OpenAPI JSON document: {error}")));
-                    continue;
-                }
-            },
-        };
-        let mut chunks = Vec::with_capacity(parsed.chunks.len());
-        for chunk in parsed.chunks {
-            match secrets::credential_kind(&chunk.text) {
-                Some(credential) => refused.push(Refused {
-                    path: path.clone(),
-                    heading: chunk.heading_path.join(" > "),
-                    kind: credential,
-                }),
-                None => chunks.push(chunk),
-            }
-        }
-        documents.push(Document {
-            path,
-            kind,
-            parsed: Parsed {
-                title: parsed.title,
-                chunks,
-            },
-        });
-    }
-    Ok(Source {
-        spec: spec.clone(),
-        version: fetch::version_label(&spec.git_ref, commit),
-        commit: commit.to_owned(),
-        documents,
-        refused,
-        skipped,
-    })
-}
-
 /// Where each repository's files come from.
 #[derive(Debug, Clone)]
 pub enum Origin {
@@ -265,14 +153,25 @@ pub enum Origin {
     Local(PathBuf),
 }
 
-/// Fetches (or finds) and reads every repository of the manifest, in manifest order.
-/// `overrides` maps a repository name to a local checkout used instead.
-pub fn collect<S: std::hash::BuildHasher>(
+/// One repository on disk at a known commit.
+#[derive(Debug, Clone)]
+pub struct Checkout {
+    pub root: PathBuf,
+    /// The spec; for a local checkout its ref is the commit it has checked out.
+    pub spec: RepoSpec,
+    pub commit: String,
+    /// The tag, or the commit's first seven characters.
+    pub version: String,
+}
+
+/// Fetches (or finds) every repository of the manifest, in manifest order. `overrides` maps a
+/// repository name to a local checkout used instead.
+pub fn checkout<S: std::hash::BuildHasher>(
     manifest: &Manifest,
     origin: &Origin,
     overrides: &HashMap<String, PathBuf, S>,
-) -> Result<Vec<Source>, CorpusError> {
-    let mut sources = Vec::new();
+) -> Result<Vec<Checkout>, CorpusError> {
+    let mut checkouts = Vec::new();
     for spec in &manifest.repos {
         let (root, local) = match (overrides.get(&spec.name), origin) {
             (Some(path), _) => (path.clone(), true),
@@ -294,9 +193,14 @@ pub fn collect<S: std::hash::BuildHasher>(
             // A local checkout is read at whatever it has checked out; say so in the version.
             spec.git_ref.clone_from(&commit);
         }
-        sources.push(read_source(&root, &spec, &commit)?);
+        checkouts.push(Checkout {
+            root,
+            version: fetch::version_label(&spec.git_ref, &commit),
+            spec,
+            commit,
+        });
     }
-    Ok(sources)
+    Ok(checkouts)
 }
 
 #[cfg(test)]
@@ -361,36 +265,5 @@ mod tests {
         let files = select_files(&root, &spec).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(files, ["README.md", "docker-compose.yml", "docs/a.md"]);
-    }
-
-    #[test]
-    fn credential_chunks_are_refused_and_named() {
-        let root = std::env::temp_dir().join(format!("docs-rag-refuse-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let key = format!("sk-ant-{}", "x9".repeat(20));
-        std::fs::write(
-            root.join("README.md"),
-            format!("# Setup\n\nRun it.\n\n## Key\n\nexport ANTHROPIC_API_KEY={key}\n"),
-        )
-        .unwrap();
-        let spec = RepoSpec {
-            name: "r".into(),
-            url: String::new(),
-            git_ref: "v1.0.0".into(),
-            include: vec!["README.md".into()],
-            exclude: vec![],
-        };
-        let source = read_source(&root, &spec, &"a".repeat(40)).unwrap();
-        std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(
-            source.refused,
-            [Refused {
-                path: "README.md".into(),
-                heading: "Setup > Key".into(),
-                kind: "Anthropic API key"
-            }]
-        );
-        assert_eq!(source.documents[0].parsed.chunks.len(), 1);
-        assert_eq!(source.version, "v1.0.0");
     }
 }

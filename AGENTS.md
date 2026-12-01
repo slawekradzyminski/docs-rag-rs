@@ -1,8 +1,9 @@
 # docs-rag-rs contributor guide
 
-A local-only retrieval-augmented question-answering service over the documentation of every
-awesome-localstack project. The architecture decision is `docs/adr-10-draft.md`; the build plan,
-with the status of each phase, is `docs/plan.md`.
+A local-only question-answering service over every awesome-localstack repository: Claude Code
+(`claude -p`) answers from a knowledge base of plain files, with citations. The architecture
+decision is `docs/adr-10-draft.md`; the build plan, with the status of each phase, is
+`docs/plan.md`.
 
 ## Communication language
 
@@ -22,10 +23,8 @@ cargo test --locked
 
 - Use the toolchain pinned in `rust-toolchain.toml`. Only rustup honours that file; Homebrew's
   `rust` ignores it (`PATH=/opt/homebrew/opt/rustup/bin:$PATH` on a Mac with both installed).
-- `cargo test` uses `TEST_DATABASE_URL` (a `postgres://user:pass@host:port` server URL) when
-  set; otherwise it starts a throwaway container of the production `postgres:19.0-trixie`
-  image on a random local port. Without Docker the database tests fail when `CI` is set and are
-  skipped with a `SKIPPED:` line locally.
+- `cargo test` needs no key, no Docker and no database: the harness tests run a fake `claude`
+  script, the judge tests a fake Messages API.
 - Silence a lint only on the item that needs it, with `#[expect(..., reason = "...")]`.
 - When the Dockerfile or runtime behaviour changes, build the image and run the container
   contract, as CI does:
@@ -33,10 +32,11 @@ cargo test --locked
 
 ## Rules
 
-- `ANTHROPIC_API_KEY` comes only from the environment. Never log it, print it, or put it in an
-  image, a Compose file, a fixture or a test. CI never needs a key: tests use the mock provider
-  or a fake Messages API.
+- `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` come only from the environment. Never log
+  them, print them, or put them in an image, a Compose file, a fixture or a test. The harness
+  child process gets an empty environment plus one credential. CI never needs a key.
 - Logs go to stderr; stdout carries answers and the MCP protocol.
-- The corpus allowlist covers documentation and specs only; never index `.env` files, secrets or
-  Vault configuration. The ingester refuses a chunk that looks like a credential.
+- The knowledge base never takes `.env` files, secrets, Vault configuration, keys or binaries, and
+  the build leaves out any file that looks like it holds a credential. The harness gets the
+  read-only tools `Read`, `Grep` and `Glob`, nothing else.
 - Local only: this service is never part of a production Compose file, Ansible or the gateway.

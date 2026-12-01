@@ -1,104 +1,117 @@
 # docs-rag-rs
 
 Answers questions about the [awesome-localstack](https://github.com/slawekradzyminski/awesome-localstack)
-documentation, with citations. It runs only on a student's machine, with the student's own
-Anthropic API key, or keyless in mock mode. It is also a system under test for the LLM-testing
-lessons. See [docs/adr-10-draft.md](docs/adr-10-draft.md) for the decision and
-[docs/plan.md](docs/plan.md) for the build plan.
+training stack, with citations. A **harness**, Claude Code (`claude -p`), reads a **knowledge
+base** of plain files: every repository of the stack, whole, at the version the stack runs. There
+is no database and no index. It runs only on a student's machine, with the student's own Anthropic
+API key, or keyless in mock mode. It is also a system under test for the LLM-testing lessons.
+
+- [docs/adr-10-draft.md](docs/adr-10-draft.md): the decision.
+- [docs/plan.md](docs/plan.md): the build plan and what each phase delivered.
 
 ```bash
-cargo test --locked                                # needs Docker for the PostgreSQL container
+cargo test --locked                                # no key, no Docker, no database
 docker build -t docs-rag-rs:local .
 scripts/container-smoke.sh docs-rag-rs:local       # the container contract
 ```
 
-Port 8095 · Health `GET /health` · container healthcheck `/docs-rag healthcheck`.
+## How it works
 
-## HTTP API (`docs-rag serve`, the image's default command)
+1. **`docs-rag build`** fetches every repository of [corpus.toml](corpus.toml) at its pinned ref
+   and copies its text files (documentation, specs and code) to `kb/<repo>/<path>`.
+   - **Left out:** `.env*`, secrets, Vault files, keys, binary files, files over 512 KB, and any
+     file that looks like it holds a credential (the build names it).
+   - **`INDEX.md`:** the map the harness reads first. It lists every Markdown document with its
+     title and section anchors, and counts the other files by folder.
+   - **`sources.json`:** the same as data, with the version of each repository.
+2. **`docs-rag ask`** (or the MCP tool `ask`) runs `claude -p` in the knowledge base folder.
+   - **Tools:** `Read`, `Grep` and `Glob` only; the harness does its own searching.
+   - **Isolation:** the child process gets an empty environment and one credential. With an API
+     key it runs `--bare` (no hooks, plugins, memory or CLAUDE.md), and `--max-budget-usd` caps the
+     cost of one answer.
+3. **Every claim is cited** as `[repo/path@version]` or `[repo/path#anchor@version]`.
+   - **What holds:** a citation that names a file of the knowledge base, at its version, that the
+     harness actually read or found. Any other citation is removed.
+   - **Refusal:** an answer left without a citation becomes "The documentation does not cover
+     this question", followed by the repositories searched.
 
-| Endpoint | Purpose |
-| --- | --- |
-| `POST /ask` `{"question": "...", "mode"?: "llm"\|"mock", "strategy"?: "agentic"\|"full-context"}` | Answer with citations, retrieved chunks, tool calls, token usage, trace id |
-| `GET /search?q=...&repo=...&k=...` | Ranked chunks, no model |
-| `GET /sources` | Indexed repositories and versions |
-| `GET /health` | 200 when the database answers |
+The image bakes in the knowledge base (`/kb`, built during the image build) and Claude Code's
+native Linux build, pinned to a version and checked against the release's SHA-256.
 
-In `llm` mode `serve` refuses to start without `ANTHROPIC_API_KEY` (use `RAG_MODE=mock` without a
-key). The image carries the index as a snapshot (`/docs-rag-index.json`, built from
-`corpus.toml` during the image build) and loads it into the database on start, once per
-snapshot. `docs-rag snapshot --out FILE` writes one; `docs-rag ingest --snapshot FILE` loads one.
-Re-indexing from local checkouts runs from a local build (`docs-rag ingest --checkouts DIR`); the
-image has no git.
-
-## Index and search (no key needed)
+## Use
 
 ```bash
-export DATABASE_URL=postgres://docs_rag:docs_rag@localhost:5432/docs_rag
-docs-rag ingest                          # fetch every repository of corpus.toml at its ref and index it
-docs-rag ingest --checkouts ~/IdeaProjects   # or read local checkouts as they are
-docs-rag search "What does EVENTS_TRANSPORT control?"
-docs-rag eval --retrieval-only           # recall@5, recall@10 and MRR over eval/golden.yaml
+docs-rag build --out kb                                   # or --checkouts ~/IdeaProjects
+export RAG_KB=kb ANTHROPIC_API_KEY=...
+docs-rag ask "How does a card refund reach the payment service?"
+docs-rag ask --json "..."           # documents consulted, tool calls, usage, cost, trace id
+docs-rag ask --mode mock "..."      # no key: the best matching lines, quoted with citations
+docs-rag search EVENTS_TRANSPORT    # keyless search (BM25 over the files)
+docs-rag sources [--repo NAME]      # repositories and versions, or one repository's documents
+docs-rag read awesome-localstack/docs/EVENT_FEED.md [--anchor ...]
 ```
 
-CI gates on recall@10 ≥ 0.85 over the `tuning` questions, the ones retrieval was tuned on: a
-regression gate. The `holdout` questions (written later, by an agent that never saw the retrieval
-code) and the Polish ones are reported separately and never tuned on.
-
-## Answers
+With Docker, from the image (the knowledge base is inside):
 
 ```bash
-ANTHROPIC_API_KEY=... docs-rag ask "How does a card refund reach the payment service?"
-docs-rag ask --mode mock "..."               # no key: the best chunks, quoted with citations
-docs-rag ask --strategy full-context "..."   # the whole corpus in one cached prompt (costly)
-docs-rag ask --json "..."                    # chunks, scores, tool calls, usage, trace id
+docker run --rm -e ANTHROPIC_API_KEY slawekradzyminski/docs-rag-rs ask "..."
 ```
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `DATABASE_URL` | `postgres://docs_rag:docs_rag@localhost:5432/docs_rag` | The index |
-| `ANTHROPIC_API_KEY` | none | Your own key; needed in `llm` mode only, never logged |
-| `RAG_MODE` | `llm` | `llm` or `mock` |
-| `RAG_STRATEGY` | `agentic` | `agentic` or `full-context` |
+| `ANTHROPIC_API_KEY` | none | Your own key; never logged |
+| `RAG_KB` | `kb` (`/kb` in the image) | The knowledge base |
+| `RAG_MODE` | `llm` | `llm` (Claude Code) or `mock` (no model) |
 | `RAG_MODEL` | `claude-sonnet-5-5` | The answering model |
-| `RAG_EFFORT` | `medium` | `output_config.effort` |
-| `RAG_MAX_ROUNDS` | `6` | Tool rounds before the model must answer |
-| `RAG_TOP_K` | `8` | Chunks per `search_docs` call |
+| `RAG_EFFORT` | `medium` | `low`, `medium`, `high`, `xhigh` or `max` |
+| `RAG_MAX_BUDGET_USD` | `1` | The most one answer may cost |
 | `RAG_CITATION_CHECK` | `on` | `off` keeps unverified citations (flagged) |
-| `RAG_FALLBACKS` | `on` | Server-side refusal fallbacks for the models that support them |
-
-## Evaluation with a model
-
-Runs with your key, by hand, never in CI. Each run costs real money: the whole dataset through both
-strategies was about $12 on 2026-12-01, almost all of it the full-context strategy (its first
-question writes a ~780K-token prompt to the cache). Use `--strategy agentic` or `--only` for
-cheap runs.
-
-```bash
-export ANTHROPIC_API_KEY=...
-docs-rag eval --judge-check eval/judge-check.yaml        # is the judge still right? (< $0.01)
-docs-rag eval --only sf01,h09,h31                        # a few questions, both strategies
-docs-rag eval --strategy agentic --out eval/reports/$(date +%F)-answers   # writes .md and .json
-```
-
-Each answer is graded by an LLM judge (`claude-haiku-5-5`, `RAG_JUDGE_MODEL` or `--judge-model`
-to change it) with structured output: every required fact (present?), every forbidden claim
-(made?), and every claim of the answer against the excerpts it cites (supported?). The verdict
-comes from those checks in code: correct when every fact is present and no forbidden claim is
-made, partial when some are present, incorrect otherwise; an in-scope refusal is incorrect and
-an out-of-scope question is correct only when refused. `eval/judge-check.yaml` holds hand-labelled
-answers (most of them deliberate corruptions of a correct one) to check the judge before trusting
-it. The report compares the strategies on correctness, fact coverage, faithfulness, citation
-validity, refusals, the agent's retrieval recall and MRR, tokens, cost and latency, by category,
-language and split. Reports live in [eval/reports](eval/reports).
+| `RAG_HARNESS_CLAUDE` | `claude` | The Claude Code executable |
+| `RAG_HARNESS_AUTH` | `auto` | `auto`, `api-key`, `oauth-token` (`CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`) or `login` (the CLI's own login) |
 
 ## MCP server
 
-`docs-rag mcp` serves `search_docs`, `read_document`, `list_sources` and `ask` over stdio. The
-retrieval tools need no key, so your own agent does the reasoning. With a local build:
+`docs-rag mcp` (the image's default command) serves four tools over stdio:
+
+- **`ask`:** a complete, cited answer from the harness. Needs a key; in mock mode it quotes lines.
+- **`search_docs`, `read_document`, `list_sources`:** keyless access to the same knowledge base,
+  for your own agent to reason over.
 
 ```bash
-claude mcp add docs-rag --env DATABASE_URL=postgres://docs_rag:docs_rag@localhost:5432/docs_rag \
-  -- /path/to/docs-rag mcp
+claude mcp add docs-rag --env RAG_KB=/path/to/kb -- /path/to/docs-rag mcp
 ```
 
-With the stack's Compose overlay (phase 4): `claude mcp add docs-rag -- docker compose run --rm -T docs-rag mcp`.
+With the stack's Compose overlay: `claude mcp add docs-rag -- docker compose run --rm -T docs-rag`.
+
+## Evaluation with a model
+
+These runs use your key, by hand, never in CI. A run of the 77 questions through the harness costs
+about $7, plus about $0.15 for the judge.
+
+```bash
+export ANTHROPIC_API_KEY=... RAG_KB=kb
+docs-rag eval --judge-check eval/judge-check.yaml        # is the judge still right? (< $0.01)
+docs-rag eval --only sf01,h09,h31                        # a few questions
+docs-rag eval --out eval/reports/$(date +%F)-harness     # writes .md and .json
+docs-rag eval --search-only                              # keyless: how search_docs ranks
+```
+
+**The dataset.** [eval/golden.yaml](eval/golden.yaml) holds 77 questions:
+- 41 tuning questions and 36 held out;
+- 8 of them in Polish;
+- 11 out of scope.
+
+**The judge.** Every answer is graded by an LLM judge (`claude-haiku-5-5`; change it with
+`RAG_JUDGE_MODEL` or `--judge-model`) with structured output. It checks:
+- every required fact: is it present?
+- every forbidden claim: is it made?
+- every claim of the answer against the files it cites: is it supported?
+
+**The verdict** comes from those checks in code:
+- correct when every fact is present and no forbidden claim is made;
+- partial when only some facts are present;
+- incorrect otherwise;
+- an in-scope refusal is incorrect, and an out-of-scope question is correct only when refused.
+
+[eval/judge-check.yaml](eval/judge-check.yaml) holds hand-labelled answers for checking the judge.
+Reports are in [eval/reports](eval/reports).

@@ -1,149 +1,121 @@
-//! Test support: PostgreSQL from `TEST_DATABASE_URL` (a `postgres://user:pass@host:port` server
-//! URL), or else a throwaway container of the production image on a random 127.0.0.1 port,
-//! removed when the test process exits. Without Docker the database tests fail when `CI` is set
-//! and are skipped (with a `SKIPPED:` line on stderr) locally. Every test gets a fresh database.
+//! A small knowledge base built from two fake repositories, and a fake `claude` executable that
+//! prints a scripted stream of Claude Code events.
 
-// `allow`, not `expect`: whether an item is dead differs between the test binaries that include
-// this module, so an expectation would go unfulfilled in some of them.
-#![allow(
-    dead_code,
-    reason = "each test binary uses a different part of the support code"
-)]
+#![allow(dead_code, reason = "each test file uses its own part of the fixture")]
 
-use std::io::Write as _;
-use std::process::Command;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 
-use sqlx::PgPool;
+use docs_rag_rs::config::{Config, LlmConfig};
+use docs_rag_rs::corpus::{Checkout, RepoSpec};
+use docs_rag_rs::kb::{self, BuildReport, Kb};
 
-/// The production PostgreSQL image (awesome-localstack's Compose pin).
-const IMAGE: &str =
-    "postgres:19.0-trixie@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e";
+pub const EVENTS: &str = "# Events\n\nCommerce events.\n\n## Transport\n\nSet `EVENTS_TRANSPORT` to `feed` (default) or `broker`.\n";
+pub const CARDS: &str =
+    "# Test cards\n\nCard 4000 0000 0000 3220 needs 3-D Secure with the code 123456.\n";
+pub const PAY: &str = "# Payments\n\nCards only.\n\n## Test cards\n\nCard 4000 0000 0000 3220 requires 3-D Secure; the code is 123456.\n\n## Refunds\n\nRefunds travel over the event feed.\n";
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-/// The PostgreSQL server URL, or `None` when the database tests are skipped.
-fn server_url() -> Option<&'static str> {
-    static URL: OnceLock<Option<String>> = OnceLock::new();
-    URL.get_or_init(|| {
-        if let Ok(url) = std::env::var("TEST_DATABASE_URL") {
-            return Some(url.trim_end_matches('/').to_owned());
-        }
-        let docker = Command::new("docker")
-            .args(["info", "--format", "{{.ServerVersion}}"])
-            .output()
-            .is_ok_and(|out| out.status.success());
-        if !docker {
-            assert!(
-                std::env::var_os("CI").is_none(),
-                "Docker is not available and TEST_DATABASE_URL is not set: \
-                 the integration tests need PostgreSQL in CI"
-            );
-            // Written to the real stderr: the test harness would swallow `eprintln!`.
-            let _ = writeln!(
-                std::io::stderr(),
-                "SKIPPED: database tests (Docker is not available and TEST_DATABASE_URL is not set)"
-            );
-            return None;
-        }
-        Some(start_container())
-    })
-    .as_deref()
+/// A fresh folder under the system temp dir.
+pub fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "docs-rag-test-{name}-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
-/// A PostgreSQL container on a random local port, removed once this test process is gone.
-fn start_container() -> String {
-    let name = format!(
-        "docs-rag-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    );
-    let started = Command::new("docker")
-        .args([
-            "run",
-            "-d",
-            "--rm",
-            "--name",
-            &name,
-            "-p",
-            "127.0.0.1::5432",
-        ])
-        .args(["-e", "POSTGRES_PASSWORD=postgres"])
-        .args(["--tmpfs", "/var/lib/postgresql", IMAGE])
-        .args(["-c", "max_connections=300", "-c", "fsync=off"])
-        .output()
-        .expect("docker run");
-    assert!(
-        started.status.success(),
-        "cannot start {name}: {}",
-        String::from_utf8_lossy(&started.stderr)
-    );
-    // Removes the container once this process is gone, however the tests end.
-    #[expect(
-        clippy::zombie_processes,
-        reason = "the watcher outlives this process on purpose"
-    )]
-    Command::new("sh")
-        .arg("-c")
-        .arg(format!(
-            "while kill -0 {} 2>/dev/null; do sleep 1; done; docker rm -f {name} >/dev/null 2>&1",
-            std::process::id()
-        ))
-        .spawn()
-        .expect("container watcher");
-    let mapping = Command::new("docker")
-        .args(["port", &name, "5432/tcp"])
-        .output()
-        .expect("docker port");
-    let mapping = String::from_utf8_lossy(&mapping.stdout);
-    let port: u16 = mapping
-        .lines()
-        .next()
-        .and_then(|line| line.rsplit(':').next())
-        .and_then(|port| port.trim().parse().ok())
-        .unwrap_or_else(|| panic!("no port mapping for {name}: {mapping:?}"));
-    format!("postgres://postgres:postgres@127.0.0.1:{port}")
+fn write(root: &Path, path: &str, text: &str) {
+    let file = root.join(path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
 }
 
-/// The URL of a new, empty database, or `None` when the database tests are skipped.
-pub async fn fresh_database_url() -> Option<String> {
-    let server = server_url()?;
-    let name = format!(
-        "t{}_{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::SeqCst)
-    );
-    let mut last = None;
-    for _ in 0..120 {
-        match PgPool::connect(&format!("{server}/postgres")).await {
-            Ok(pool) => {
-                sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
-                    .execute(&pool)
-                    .await
-                    .expect("create test database");
-                pool.close().await;
-                return Some(format!("{server}/{name}"));
-            }
-            Err(error) => {
-                last = Some(error);
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-        }
+fn checkout(root: PathBuf, name: &str, version: &str, include: &[&str]) -> Checkout {
+    Checkout {
+        root,
+        spec: RepoSpec {
+            name: name.into(),
+            url: format!("https://example.test/{name}.git"),
+            git_ref: version.into(),
+            include: include.iter().map(|i| (*i).to_owned()).collect(),
+            exclude: vec![],
+        },
+        commit: "0123456789abcdef0123456789abcdef01234567".into(),
+        version: version.into(),
     }
-    panic!("PostgreSQL did not start: {last:?}");
 }
 
-/// A migrated pool on a fresh database, or `None` when the database tests are skipped.
-pub async fn migrated_pool() -> Option<PgPool> {
-    let url = fresh_database_url().await?;
-    Some(
-        docs_rag_rs::db::connect_and_migrate(&url)
-            .await
-            .expect("migrate"),
-    )
+/// Two repositories in `dir/src`, built into `dir/kb`.
+pub fn build(dir: &Path) -> (Kb, BuildReport) {
+    let stack = dir.join("src/stack");
+    write(&stack, "docs/EVENTS.md", EVENTS);
+    write(&stack, "docs/CARDS.md", CARDS);
+    write(
+        &stack,
+        "docker-compose.yml",
+        "services:\n  backend:\n    image: backend:1\n",
+    );
+    write(&stack, "src/main.rs", "fn main() {}\n");
+    let key = format!("sk-ant-{}", "x9".repeat(20));
+    write(
+        &stack,
+        "docs/SETUP.md",
+        &format!("# Setup\n\n## Key\n\nexport ANTHROPIC_API_KEY={key}\n"),
+    );
+    std::fs::write(stack.join("logo.png"), [0x89_u8, 0x50, 0xff, 0xfe, 0x00]).unwrap();
+    write(&stack, "bundle.js", &"x".repeat(600 * 1024));
+    let pay = dir.join("src/pay");
+    write(&pay, "README.md", PAY);
+    let checkouts = [
+        checkout(stack, "stack", "v2.0.0", &["**"]),
+        checkout(pay, "pay", "v1.1.0", &["README.md"]),
+    ];
+    let out = dir.join("kb");
+    let report = kb::build(&checkouts, &out).unwrap();
+    (Kb::open(&out).unwrap(), report)
+}
+
+pub fn llm_config(pairs: &[(&str, &str)]) -> LlmConfig {
+    let env: HashMap<String, String> = pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    Config::from_map(&env).unwrap().llm
+}
+
+/// The `result` event of a run.
+pub fn result_event(text: &str, is_error: bool) -> String {
+    serde_json::json!({
+        "type": "result", "subtype": if is_error { "error" } else { "success" },
+        "is_error": is_error, "result": text, "num_turns": 3, "total_cost_usd": 0.042,
+        "usage": {"input_tokens": 5, "output_tokens": 50, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 200}
+    })
+    .to_string()
+}
+
+/// A fake `claude` in `dir` that records its arguments, environment and stdin, greps
+/// `pay/README.md`, then prints `result` (a `result` event line). Answers about Helm with the
+/// refusal sentence instead.
+pub fn fake_claude(dir: &Path, result: &str) -> PathBuf {
+    let script = dir.join("claude");
+    let refusal = result_event(docs_rag_rs::answer::REFUSAL, false);
+    let body = format!(
+        r#"#!/bin/sh
+printf '%s\n' "$@" > "{dir}/args"
+env > "{dir}/env"
+question=$(cat)
+printf '%s' "$question" > "{dir}/stdin"
+pwd > "{dir}/cwd"
+echo '{{"type":"system","subtype":"init"}}'
+echo '{{"type":"assistant","message":{{"model":"claude-sonnet-5-5","content":[{{"type":"tool_use","id":"a","name":"Grep","input":{{"pattern":"3-D Secure"}}}}]}}}}'
+echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"a","content":"pay/README.md:7: Card 4000 0000 0000 3220"}}]}}}}'
+case "$question" in *Helm*) echo '{refusal}' ;; *) echo '{result}' ;; esac
+"#,
+        dir = dir.display(),
+    );
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
 }

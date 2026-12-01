@@ -1,121 +1,115 @@
-<!-- Draft. Goes into awesome-localstack docs/ARCHITECTURE_DECISIONS.md as
-ADR 10 (8 and 9 are taken on main) in the phase-4 PR, with a row in the
-table at the top of that file. -->
+<!-- The text of ADR 11 in awesome-localstack docs/ARCHITECTURE_DECISIONS.md (ADR 10 is taken
+on main). Keep the two in step. -->
 
-## ADR 10: A local-only docs RAG service
+## ADR 11: A local-only documentation assistant
 
-**Status:** proposed, December 2026. Nothing is built yet; the service name
-`docs-rag`, the profile file `docker-compose.rag.yml` and the CLI name `lsrag`
-are working names.
+**Status:** accepted, December 2026. Revised the same month: the first build, a PostgreSQL
+index with our own retrieval loop, was replaced by Claude Code over plain files after the
+evaluation below.
 
 ### Context
 
-The documentation of the stack is spread over this repository (`docs/`,
-`docs-site/`, the README and AGENTS.md) and the repositories of every service
-(READMEs, contracts, OpenAPI specs, contributor guides). Students ask the same
-questions about it again and again: which profile runs what, how an order
-travels through warehouse, payment and notification, what a contract field
-means. An assistant that answers from these documents, with citations, would
-help them.
+The documentation of the stack is spread over this repository and the repositories of every
+service:
+- here: `docs/`, `docs-site/`, the README and AGENTS.md;
+- in the services: READMEs, contracts, OpenAPI specs, contributor guides, and the code itself.
 
-The course also needs a **realistic LLM feature to test**. The shop's `/llm`
-section ([LLM integration](https://github.com/slawekradzyminski/awesome-localstack/blob/main/docs-site/docs/architecture/llm.md)) is a thin
-proxy to a model; it has no retrieval, so it cannot teach retrieval quality,
-groundedness, citations, refusals or prompt injection through indexed content.
-A retrieval-augmented generation (RAG) service over the stack's own
-documentation covers all of these with a corpus students already know.
+Students ask the same questions about it again and again: which profile runs what, how an order
+travels through warehouse, payment and notification, what a contract field means. An assistant
+that answers from these repositories, with citations, helps them. The course also needs a
+realistic LLM feature to test:
+- groundedness and citations;
+- refusals;
+- prompt injection through indexed content.
 
 Constraints:
+- The production server has one vCPU and anonymous public traffic. A service that spends money
+  per question would need rate limiting, a budget cap and a key on the server.
+- Anthropic offers no embeddings API.
+- The stack's repositories are about 1,500 text files and 13 MB.
 
-- The production server has one vCPU, no GPU and anonymous public traffic. A
-  service that spends money per question would need rate limiting, a budget
-  cap and a key stored on the server.
-- Anthropic offers no embeddings API, so an Anthropic API key alone does not
-  cover vector search.
-- The corpus is small (on the order of a hundred Markdown files plus specs), so
-  full-context prompting with prompt caching is a real alternative to
-  retrieval.
+### What was measured
+
+The first build answered with a retrieval loop of our own: PostgreSQL full-text search, a
+Messages API tool loop, and citation checking. A golden dataset of 77 questions was used to
+compare four ways of answering with `claude-sonnet-5-5`:
+- 36 held-out questions, written without seeing the retrieval code;
+- 8 questions in Polish;
+- 11 out of scope.
+
+The [full report](https://github.com/slawekradzyminski/docs-rag-rs/blob/master/eval/reports/2026-12-01-strategies.md):
+
+| | single search, one call | our tool loop | Claude Code over the files | whole corpus in the prompt |
+| --- | ---: | ---: | ---: | ---: |
+| In-scope correct | 68 % | 94 % | 88 % | 94 % |
+| Polish questions correct | 1/7 | 6/7 | 6/7 | 6/7 |
+| Multi-hop correct | 9/16 | 13/16 | 15/16 | 14/16 |
+| Cost per question | $0.02 | $0.04 | $0.09 | $0.11, plus about $2 to write the cache |
+
+- **A single search is not enough.** Searching once with the student's own words misses too
+  often, above all in Polish.
+- **An agent that searches again is what works.** Claude Code over plain files is as good as our
+  own loop over a database, at about twice the cost and latency. It needs no index, no database
+  and no retrieval code.
+- **The whole corpus in the prompt is not worth it.** It is 780K tokens, about $2 before the
+  first answer, and close to the context limit.
 
 ### Decision
 
-- **Local only.** `docs-rag` runs only on a student's machine, as an opt-in
-  profile (`docker-compose.rag.yml`) added to either the lightweight or the
-  full profile. It is never part of the production Compose files, Ansible or
-  the gateway's public routes; a contract script in `scripts/` checks that,
-  like the deployment-silence check does for other services.
-- **Bring your own key.** The student sets `ANTHROPIC_API_KEY` in a
-  git-ignored `.env`. The key is passed in only through the environment, never
-  through an image or a committed Compose file. Without a key the service
-  refuses to start in `llm` mode and names the missing variable.
-- **A keyless mock mode.** `RAG_MODE=mock` skips the model: it runs the same
-  retrieval and returns an extractive answer (the top chunks, quoted, with
-  their citations). Tests of the agent loop use a fake of the Anthropic
-  Messages API. CI and keyless course exercises therefore cost nothing.
-  (ollama-mock is not reused: it speaks the Ollama API, not Anthropic's, and
-  has no tool-use scripts for these tools.)
-- **Retrieval without embeddings first.** The MVP uses PostgreSQL full-text
-  search (`tsvector`, ranked by `ts_rank_cd`) on chunks split by Markdown
-  heading. Each chunk carries its repository, path, heading path and stack
-  version, and that context is prepended to the indexed text. The model
-  retrieves **agentically**: it gets the tools `search_docs`, `read_document`
-  and `list_sources` and may call them several times before it answers.
-  Embeddings (pgvector, with a small local ONNX model inside the container,
-  so no second key) come later as a comparison mode, not as a requirement.
-- **A full-context baseline.** `RAG_STRATEGY=full-context` puts the whole
-  corpus in a cached prompt instead of retrieving, so students can measure
-  whether retrieval earns its complexity.
-- **Mandatory citations and refusals.** Every answer cites
-  `repo/path#heading@version` for each claim. When the retrieved documents do
-  not cover the question, the service says so instead of answering from the
-  model's general knowledge.
-- **A versioned index.** Ingestion reads each repository at the tag pinned by
-  the current release train, so answers describe the versions the stack runs.
-  The index is built in CI and shipped in the image; `lsrag reindex` rebuilds
-  it from local checkouts.
-- **One core, three thin interfaces.**
-  - An HTTP API, `POST /ask` and `GET /search`, on a local port only.
-  - An MCP server over stdio (`docker compose run --rm docs-rag mcp`, or the
-    CLI binary) that exposes the retrieval tools, so the student's own agent
-    (Claude Code, Cursor) does the reasoning. `ask` is offered too.
-  - A CLI, `lsrag ask` and `lsrag search`.
-- **Rust**, in line with the migration of the other services, on the existing
-  PostgreSQL server with a database of its own (ADR 4).
+- **Local only.** `docs-rag` runs only on a student's machine, as an opt-in Compose overlay
+  (`docker-compose.rag.yml`). It is never part of the production Compose files, Ansible or the
+  gateway; a contract script checks that.
+- **A knowledge base of plain files.** `docs-rag build` copies every repository, whole, at the
+  version the release train pins:
+  - what goes in: documentation, specs and code;
+  - what stays out: secrets, binaries and files over 512 KB;
+  - two files are generated: an `INDEX.md` map and a `sources.json`;
+  - the knowledge base is built in CI and baked into the image;
+  - there is no database and no index.
+- **The harness answers.** `docs-rag ask` runs Claude Code headless (`claude -p`) in the
+  knowledge base:
+  - its tools are `Read`, `Grep` and `Glob` only;
+  - it starts from an empty environment and runs `--bare` with the student's key, under a
+    per-answer budget cap.
+
+  The pinned Claude Code binary is in the image, checked against its release checksum.
+- **Bring your own key.** The student sets `ANTHROPIC_API_KEY` in a git-ignored `.env`. The key
+  never goes into an image or a committed file. Without a key `ask` names the missing variable.
+- **Keyless tools and a mock mode.**
+  - The MCP tools `search_docs`, `read_document` and `list_sources` need no key: a student's own
+    agent can reason over the same knowledge base.
+  - `RAG_MODE=mock` quotes the best matching lines instead of asking a model.
+  - CI never needs a key: tests use a fake `claude` and a fake Messages API.
+- **Mandatory citations and refusals.** Every claim cites `[repo/path@version]` or
+  `[repo/path#anchor@version]`.
+  - A citation holds only when it names a file at its version that the harness read or found.
+    Other citations are removed.
+  - An answer left without one becomes a refusal that names the repositories searched.
+- **Two interfaces:** the CLI (`docker compose run --rm docs-rag ask "..."`) and an MCP server
+  over stdio (`docker compose run --rm -T docs-rag`).
 - **Built to be tested.**
-  - Every answer returns the retrieved chunks, their scores, the tool calls,
-    the token usage and a trace id (exported to the tracing profile when it
-    runs).
-  - A golden dataset in the repository lists questions with the documents
-    that must be retrieved and the facts the answer must contain. The
-    evaluation reports recall@k, MRR, faithfulness, answer correctness,
-    citation accuracy and refusal on out-of-scope questions, with an LLM
-    judge for the answer metrics.
-  - **Fault knobs**, documented like the fault-injection lab: `RAG_TOP_K`,
-    `RAG_STRATEGY`, a stale index from an older release, and an opt-in
-    "poisoned" document carrying a prompt injection for the security lab.
-    These are switches a student turns on, not hidden defects.
+  - Every answer returns the documents consulted, the tool calls, token usage, cost and a trace
+    id.
+  - The golden dataset, an LLM judge checked against hand-labelled answers, and reports in the
+    repository measure correctness, faithfulness, citations, refusals, cost and latency.
 
-Rejected alternatives:
-
-- **Deploying it to production.** It would put an API key on the server and
-  public, anonymous spending behind it, for a feature that is most useful next
-  to a student's own editor.
-- **A dedicated vector database** (Qdrant, Chroma). One more container and
-  failure mode for a corpus PostgreSQL handles.
-- **Embeddings from the start.** A second model to run or a second key, before
-  it is shown that keyword search plus agentic retrieval is not good enough.
+Rejected:
+- **Deploying it to production:** a key on the server and anonymous spending behind it.
+- **Our own retrieval over PostgreSQL:** built, measured and replaced. It is no better than the
+  harness and has more parts.
+- **Embeddings and a vector database:** a second model or a second key, and nothing measured
+  calls for them.
+- **The whole corpus in one prompt:** about $2 per cold cache, and close to the context limit.
 
 ### Consequences
 
-- Students pay for their own questions, and the production server, its memory
+- **Students pay for their own questions,** about $0.09 each. The production server, its memory
   budget and its secrets do not change.
-- Without a key only the mock mode works; the course exercises must say which
-  ones need a key.
-- The index must be rebuilt with every release train, or answers describe old
-  versions. The release checks gain a step that compares the index's versions
-  with the pinned image versions.
-- Answers vary with the model and its version even at temperature 0. Tests on
-  real answers assert properties (citations present, required facts present,
-  no forbidden claims) and thresholds over the golden dataset, not exact text.
-- The stack gains its first service that sends repository content to an
-  external API. The ingestion allowlist covers only documentation and specs,
-  never `.env` files, secrets or Vault configuration.
+- **The image is large,** about 520 MB unpacked, mostly the Claude Code binary, which ships with
+  it.
+- **Releases.** The knowledge base and the Claude Code version must be bumped with the release
+  train, or answers describe old versions.
+- **Answers vary** with the model and the harness version. Tests on real answers assert
+  properties and thresholds over the golden dataset, not exact text.
+- **External calls.** The stack gains a service that sends repository content to an external
+  API. Credential-looking files are left out of the knowledge base.
