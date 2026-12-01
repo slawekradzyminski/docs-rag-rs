@@ -1,6 +1,7 @@
 //! The answering loop against a fake Messages API (wiremock) and an in-memory library: tool
 //! calls in sequence, the round limit, citation checking, refusals, malformed tool input, API
-//! errors mid-loop, retries, the request shape, and the mock and full-context strategies.
+//! errors mid-loop, retries, the request shape, and the mock, single-shot and full-context
+//! strategies.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -620,7 +621,9 @@ async fn full_context_sends_the_corpus_once_without_tools() {
         "Code 123456 [pay/README.md#test-cards@v1].",
     )])
     .await;
-    let config = config(&server, &[("RAG_STRATEGY", "full-context")]);
+    // Only the evaluation runs this strategy, so RAG_STRATEGY does not accept it.
+    let mut config = config(&server, &[]);
+    config.strategy = Strategy::FullContext;
     let answer = ask(&config, "3-D Secure code?").await.unwrap();
     assert!(!answer.refused);
     assert_eq!(answer.strategy, Strategy::FullContext);
@@ -632,4 +635,61 @@ async fn full_context_sends_the_corpus_once_without_tools() {
     assert!(system.contains("cite as [stack/docs/EVENTS.md#refunds@v1]"));
     assert!(!system.contains("search_docs"));
     assert_eq!(bodies[0]["system"][0]["cache_control"]["type"], "ephemeral");
+}
+
+#[tokio::test]
+async fn single_shot_searches_once_and_sends_only_the_hits() {
+    let server = fake_api(vec![final_text(
+        "Use 4000 0000 0000 3220; the code is 123456 [pay/README.md#test-cards@v1].",
+    )])
+    .await;
+    let config = config(&server, &[("RAG_STRATEGY", "single-shot")]);
+    let answer = ask(&config, "What is the 3-D Secure code?").await.unwrap();
+    assert!(!answer.refused);
+    assert_eq!(answer.strategy, Strategy::SingleShot);
+    assert_eq!(answer.rounds, 0);
+    assert_eq!(answer.tool_calls, Vec::new());
+    assert_eq!(answer.dropped_citations, Vec::<String>::new());
+    assert!(answer.citations.iter().all(|c| c.verified));
+    let retrieved: Vec<&str> = answer
+        .retrieved
+        .iter()
+        .map(|r| r.citation.as_str())
+        .collect();
+    assert_eq!(
+        retrieved,
+        ["pay/README.md#test-cards@v1"],
+        "only the search hits"
+    );
+    let bodies = bodies(&server).await;
+    assert_eq!(bodies.len(), 1, "one request");
+    assert!(bodies[0].get("tools").is_none());
+    let system = bodies[0]["system"][0]["text"].as_str().unwrap();
+    assert!(!system.contains("search_docs"));
+    assert!(
+        !system.contains("cite as"),
+        "the chunks are in the user turn, not the system prompt"
+    );
+    let user = bodies[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        user.contains("cite as [pay/README.md#test-cards@v1]"),
+        "{user}"
+    );
+    assert!(!user.contains("stack/docs/EVENTS.md"), "{user}");
+    assert!(user.ends_with("Question: What is the 3-D Secure code?"));
+}
+
+#[tokio::test]
+async fn single_shot_cites_nothing_it_was_not_given() {
+    let server = fake_api(vec![final_text(
+        "Refunds use the feed [stack/docs/EVENTS.md#refunds@v1].",
+    )])
+    .await;
+    let config = config(&server, &[("RAG_STRATEGY", "single-shot")]);
+    let answer = ask(&config, "What is the 3-D Secure code?").await.unwrap();
+    assert_eq!(
+        answer.dropped_citations,
+        ["stack/docs/EVENTS.md#refunds@v1"]
+    );
+    assert!(answer.refused, "no verified citation left");
 }

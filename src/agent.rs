@@ -114,7 +114,8 @@ pub struct CitationCheck {
 pub struct Retrieved {
     pub citation: String,
     pub score: f64,
-    /// Index into `tool_calls` of the call that returned it (none for full-context and mock).
+    /// Index into `tool_calls` of the call that returned it (none for the strategies without
+    /// tools and for mock).
     pub tool_call: Option<usize>,
 }
 
@@ -146,6 +147,9 @@ pub struct Answer {
     pub stop_reason: String,
     /// The model's own text before citation checking and refusal (absent in mock mode).
     pub draft: Option<String>,
+    /// The cost the harness reported (harness strategy only; the others are priced from usage).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
     pub trace_id: String,
 }
 
@@ -248,7 +252,7 @@ fn refusal(searched: &[String]) -> String {
     }
 }
 
-const INSTRUCTIONS: &str = "\
+pub(crate) const INSTRUCTIONS: &str = "\
 You answer questions about the Awesome Testing training stack: awesome-localstack and the \
 services it runs. You answer only from its documentation, which you reach through tools.
 
@@ -267,7 +271,7 @@ Several citations go in one bracket, separated by commas. Never cite by chunk nu
 - Be concise: the answer first, then the details that support it. Use the profile names, \
 versions, paths and configuration keys exactly as the documentation writes them.";
 
-fn sources_block(sources: &[SourceInfo]) -> String {
+pub(crate) fn sources_block(sources: &[SourceInfo]) -> String {
     let mut out = String::from("Indexed sources (repository @ version):\n");
     for source in sources {
         let _ = writeln!(
@@ -528,30 +532,37 @@ pub async fn ask<P: Provider, L: Library>(
     let trace_id = new_trace_id();
     let span = tracing::info_span!("ask", trace_id = %trace_id);
     let _guard = span.enter();
-    match (config.mode, provider) {
-        (Mode::Mock, _) => mock_answer(library, config, question, trace_id).await,
-        (Mode::Llm, None) => Err(LlmError::MissingKey.into()),
-        (Mode::Llm, Some(provider)) => match config.strategy {
-            Strategy::Agentic => agentic(provider, library, config, question, trace_id).await,
-            Strategy::FullContext => {
-                full_context(provider, library, config, question, trace_id).await
-            }
-        },
+    match (config.mode, config.strategy, provider) {
+        (Mode::Mock, _, _) => mock_answer(library, config, question, trace_id).await,
+        // The harness brings its own client and credentials (see `harness`).
+        (Mode::Llm, Strategy::Harness, _) => {
+            crate::harness::answer(library, config, question, trace_id).await
+        }
+        (Mode::Llm, _, None) => Err(LlmError::MissingKey.into()),
+        (Mode::Llm, Strategy::Agentic, Some(provider)) => {
+            agentic(provider, library, config, question, trace_id).await
+        }
+        (Mode::Llm, Strategy::SingleShot, Some(provider)) => {
+            single_shot(provider, library, config, question, trace_id).await
+        }
+        (Mode::Llm, Strategy::FullContext, Some(provider)) => {
+            full_context(provider, library, config, question, trace_id).await
+        }
     }
 }
 
-struct Draft {
-    text: String,
-    retrieved: Vec<Retrieved>,
-    tool_calls: Vec<ToolCall>,
-    searched: Vec<String>,
-    usage: Usage,
-    rounds: u32,
-    stop_reason: String,
-    model: String,
+pub(crate) struct Draft {
+    pub(crate) text: String,
+    pub(crate) retrieved: Vec<Retrieved>,
+    pub(crate) tool_calls: Vec<ToolCall>,
+    pub(crate) searched: Vec<String>,
+    pub(crate) usage: Usage,
+    pub(crate) rounds: u32,
+    pub(crate) stop_reason: String,
+    pub(crate) model: String,
 }
 
-fn finish(draft: Draft, config: &LlmConfig, trace_id: String) -> Answer {
+pub(crate) fn finish(draft: Draft, config: &LlmConfig, trace_id: String) -> Answer {
     let retrieved: HashSet<String> = draft.retrieved.iter().map(|r| r.citation.clone()).collect();
     let (text, citations, dropped) = check(&draft.text, &retrieved, config.check_citations);
     let backed = citations
@@ -584,11 +595,14 @@ fn finish(draft: Draft, config: &LlmConfig, trace_id: String) -> Answer {
         rounds: draft.rounds,
         stop_reason: draft.stop_reason,
         draft: Some(draft.text),
+        cost_usd: None,
         trace_id,
     }
 }
 
-async fn indexed_sources<L: Library>(library: &L) -> Result<Vec<SourceInfo>, AgentError> {
+pub(crate) async fn indexed_sources<L: Library>(
+    library: &L,
+) -> Result<Vec<SourceInfo>, AgentError> {
     let sources = library.sources().await.map_err(AgentError::Library)?;
     if sources.is_empty() {
         return Err(AgentError::EmptyIndex);
@@ -742,6 +756,78 @@ async fn agentic<P: Provider, L: Library>(
     }
 }
 
+/// The instructions for a strategy without tools: the documentation is in the prompt.
+fn instructions_without_tools(where_it_is: &str) -> String {
+    INSTRUCTIONS
+        .replace("which you reach through tools", where_it_is)
+        .replace(
+            "- Search before you answer. Use search_docs, several times with different wording or a \
+repository filter when the first results do not cover the question. Use read_document to read \
+a whole document or one section, and list_sources to see what is indexed.\n",
+            "",
+        )
+        .replace("you retrieved in this conversation", "below")
+        .replace("exactly as the tools print it", "exactly as written below")
+}
+
+/// One search with the question itself, the best `top_k` chunks in the user turn, one request
+/// without tools. The cheapest strategy, and the baseline that shows what the agent's own
+/// searches add.
+async fn single_shot<P: Provider, L: Library>(
+    provider: &P,
+    library: &L,
+    config: &LlmConfig,
+    question: &str,
+    trace_id: String,
+) -> Result<Answer, AgentError> {
+    let sources = indexed_sources(library).await?;
+    let hits = library
+        .search(question, None, config.top_k)
+        .await
+        .map_err(AgentError::Library)?;
+    let instructions = instructions_without_tools(
+        "which follows in the user's message as the chunks a search for the question found, with citation ids",
+    );
+    let system = format!("{instructions}\n\n{}", sources_block(&sources));
+    let mut body = base_request(config, &system);
+    let excerpts = if hits.is_empty() {
+        "The search found nothing.".to_owned()
+    } else {
+        render_hits(&hits, "Documentation the search found:")
+    };
+    body["messages"] = json!([{
+        "role": "user",
+        "content": format!("{excerpts}\n\nQuestion: {question}")
+    }]);
+    let response = provider.messages(&body).await?;
+    let stop = stop_reason(&response)?;
+    Ok(finish(
+        Draft {
+            text: text_of(&response),
+            retrieved: hits
+                .iter()
+                .map(|h| Retrieved {
+                    citation: h.citation.clone(),
+                    score: h.score,
+                    tool_call: None,
+                })
+                .collect(),
+            tool_calls: Vec::new(),
+            searched: sources.iter().map(|s| s.repo.clone()).collect(),
+            usage: Usage::from_response(&response),
+            rounds: 0,
+            stop_reason: stop,
+            model: response
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or(&config.model)
+                .to_owned(),
+        },
+        config,
+        trace_id,
+    ))
+}
+
 async fn full_context<P: Provider, L: Library>(
     provider: &P,
     library: &L,
@@ -751,19 +837,8 @@ async fn full_context<P: Provider, L: Library>(
 ) -> Result<Answer, AgentError> {
     let sources = indexed_sources(library).await?;
     let chunks = library.all_chunks().await.map_err(AgentError::Library)?;
-    let instructions = INSTRUCTIONS
-        .replace(
-            "which you reach through tools",
-            "which follows below as chunks with citation ids",
-        )
-        .replace(
-            "- Search before you answer. Use search_docs, several times with different wording or a \
-repository filter when the first results do not cover the question. Use read_document to read \
-a whole document or one section, and list_sources to see what is indexed.\n",
-            "",
-        )
-        .replace("you retrieved in this conversation", "below")
-        .replace("exactly as the tools print it", "exactly as written below");
+    let instructions =
+        instructions_without_tools("which follows below as chunks with citation ids");
     let system = format!(
         "{instructions}\n\n{}\n{}",
         sources_block(&sources),
@@ -858,6 +933,7 @@ pub async fn mock_answer<L: Library>(
         rounds: 0,
         stop_reason: "mock".into(),
         draft: None,
+        cost_usd: None,
         trace_id,
     })
 }

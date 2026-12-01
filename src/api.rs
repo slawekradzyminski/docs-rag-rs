@@ -1,6 +1,6 @@
 //! The HTTP API, on a local port only:
 //!
-//! - `POST /ask` `{"question": "...", "mode"?: "llm"|"mock", "strategy"?: "agentic"|"full-context"}`
+//! - `POST /ask` `{"question": "...", "mode"?: "llm"|"mock", "strategy"?: "agentic"|"single-shot"}`
 //!   answers with citations, the retrieved chunks, tool calls, token usage and a trace id.
 //! - `GET /search?q=...&repo=...&k=...` ranked chunks, no model.
 //! - `GET /sources` the indexed repositories and their versions.
@@ -157,10 +157,10 @@ async fn ask(
         config.mode = mode;
     }
     if let Some(strategy) = request.strategy.as_deref() {
-        let Ok(strategy) = strategy.parse::<Strategy>() else {
+        let Some(strategy) = Strategy::parse_runtime(strategy) else {
             return error(
                 StatusCode::BAD_REQUEST,
-                "strategy must be agentic or full-context",
+                format!("strategy must be {}", Strategy::RUNTIME),
             );
         };
         config.strategy = strategy;

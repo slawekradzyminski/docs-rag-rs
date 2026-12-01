@@ -41,9 +41,10 @@ pub struct Graded {
     pub verified_citations: usize,
     /// A verified citation points at an expected document.
     pub cites_expected: bool,
-    /// Expected documents among the retrieved chunks (agentic only).
+    /// Expected documents among the retrieved chunks (not for full context).
     pub retrieval_recall: Option<f64>,
-    /// 1-based position of the first retrieved chunk of an expected document (agentic only).
+    /// 1-based position of the first retrieved chunk of an expected document (not for full
+    /// context).
     pub first_relevant: Option<usize>,
     pub rounds: u32,
     pub tool_calls: usize,
@@ -103,7 +104,7 @@ impl Excerpts {
 }
 
 fn retrieval(question: &Question, answer: &Answer) -> (Option<f64>, Option<usize>) {
-    if answer.strategy != Strategy::Agentic || question.expected.is_empty() {
+    if answer.strategy == Strategy::FullContext || question.expected.is_empty() {
         return (None, None);
     }
     let retrieved: Vec<&str> = answer
@@ -211,7 +212,10 @@ async fn one<P: Provider, J: Provider, L: Library>(
         rounds: answer.rounds,
         tool_calls: answer.tool_calls.len(),
         usage: answer.usage,
-        cost_usd: pricing::cost(&model, &answer.usage),
+        // The harness reports its own cost (several models may answer inside it).
+        cost_usd: answer
+            .cost_usd
+            .or_else(|| pricing::cost(&model, &answer.usage)),
         latency_ms,
         judge_usage: Usage::default(),
         judge_cost_usd: None,
@@ -291,10 +295,7 @@ pub async fn run<'q, P: Provider, J: Provider, L: Library>(
 }
 
 pub fn strategy_name(strategy: Strategy) -> &'static str {
-    match strategy {
-        Strategy::Agentic => "agentic",
-        Strategy::FullContext => "full-context",
-    }
+    strategy.name()
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -485,7 +486,7 @@ pub struct AnswerReport {
 impl AnswerReport {
     pub fn new(config: &LlmConfig, judge_model: &str, golden: &str, results: Vec<Graded>) -> Self {
         let mut strategies = BTreeMap::new();
-        for strategy in [Strategy::Agentic, Strategy::FullContext] {
+        for strategy in Strategy::ALL {
             let of: Vec<&Graded> = results.iter().filter(|r| r.strategy == strategy).collect();
             if !of.is_empty() {
                 strategies.insert(strategy_name(strategy).to_owned(), summarize(&of));
@@ -507,7 +508,11 @@ impl AnswerReport {
         reason = "one table after another; splitting it hides the layout"
     )]
     pub fn markdown(&self) -> String {
-        let names: Vec<&String> = self.strategies.keys().collect();
+        // Columns in the order of Strategy::ALL, not alphabetical.
+        let names: Vec<&String> = Strategy::ALL
+            .iter()
+            .filter_map(|s| self.strategies.get_key_value(s.name()).map(|(k, _)| k))
+            .collect();
         let mut out = format!(
             "# Answer evaluation, {}\n\nModel `{}` (effort `{}`), judge `{}`, dataset `{}`.\n\n",
             self.date, self.model, self.effort, self.judge_model, self.golden

@@ -31,24 +31,104 @@ impl std::str::FromStr for Mode {
     }
 }
 
-/// `agentic`: the model retrieves with tools. `full-context`: the whole corpus in one cached
-/// system prompt.
+/// How a question is answered:
+/// - `agentic`: the model searches with tools, as often as it needs, then answers.
+/// - `single-shot`: one search with the question, the best chunks in one request, no tools.
+/// - `full-context`: the whole corpus in one cached prompt. A baseline for `docs-rag eval` only:
+///   the corpus is about 780K tokens, so the first question costs about $2.
+/// - `harness`: Claude Code (`claude -p`) answers with file tools over the raw documents. For
+///   `docs-rag eval` only, for now: the image has no `claude` CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Strategy {
     Agentic,
+    SingleShot,
     FullContext,
+    Harness,
+}
+
+impl Strategy {
+    pub const ALL: [Self; 4] = [
+        Self::Agentic,
+        Self::SingleShot,
+        Self::Harness,
+        Self::FullContext,
+    ];
+    /// What the answering interfaces (CLI `ask`, HTTP, MCP, `RAG_STRATEGY`) accept.
+    pub const RUNTIME: &'static str = "agentic or single-shot";
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Agentic => "agentic",
+            Self::SingleShot => "single-shot",
+            Self::FullContext => "full-context",
+            Self::Harness => "harness",
+        }
+    }
+
+    /// Parses a strategy the answering interfaces accept: not `full-context` or `harness`,
+    /// which only the evaluation runs.
+    pub fn parse_runtime(value: &str) -> Option<Self> {
+        match value.parse() {
+            Ok(Self::FullContext | Self::Harness) | Err(()) => None,
+            Ok(strategy) => Some(strategy),
+        }
+    }
 }
 
 impl std::str::FromStr for Strategy {
     type Err = ();
     fn from_str(value: &str) -> Result<Self, ()> {
+        Self::ALL.into_iter().find(|s| s.name() == value).ok_or(())
+    }
+}
+
+/// [`Strategy`] as `RAG_STRATEGY` reads it: no `full-context`.
+struct RuntimeStrategy(Strategy);
+
+impl std::str::FromStr for RuntimeStrategy {
+    type Err = ();
+    fn from_str(value: &str) -> Result<Self, ()> {
+        Strategy::parse_runtime(value).map(Self).ok_or(())
+    }
+}
+
+/// Which credentials the `harness` strategy hands to `claude -p` (`RAG_HARNESS_AUTH`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HarnessAuth {
+    /// `CLAUDE_CODE_OAUTH_TOKEN` when set, else `ANTHROPIC_API_KEY`, else the CLI's login.
+    Auto,
+    /// `ANTHROPIC_API_KEY`, with `--bare`.
+    ApiKey,
+    /// `CLAUDE_CODE_OAUTH_TOKEN`, a subscription token from `claude setup-token`.
+    OauthToken,
+    /// Whatever the `claude` CLI on this machine is logged in with.
+    Login,
+}
+
+impl std::str::FromStr for HarnessAuth {
+    type Err = ();
+    fn from_str(value: &str) -> Result<Self, ()> {
         match value {
-            "agentic" => Ok(Self::Agentic),
-            "full-context" => Ok(Self::FullContext),
+            "auto" => Ok(Self::Auto),
+            "api-key" => Ok(Self::ApiKey),
+            "oauth-token" => Ok(Self::OauthToken),
+            "login" => Ok(Self::Login),
             _ => Err(()),
         }
     }
+}
+
+/// The `harness` strategy's settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HarnessConfig {
+    /// The `claude` executable (`RAG_HARNESS_CLAUDE`).
+    pub command: String,
+    /// The documents to answer from (`RAG_HARNESS_WORKSPACE`, made by `docs-rag workspace`).
+    pub workspace: Option<std::path::PathBuf>,
+    pub auth: HarnessAuth,
+    /// `CLAUDE_CODE_OAUTH_TOKEN`.
+    pub oauth_token: Option<Secret>,
 }
 
 /// A secret that never shows in `Debug` or logs.
@@ -92,6 +172,7 @@ pub struct LlmConfig {
     pub fallbacks: bool,
     /// Citation checking: unverified citations are dropped from the answer.
     pub check_citations: bool,
+    pub harness: HarnessConfig,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -142,9 +223,10 @@ impl Config {
                 strategy: parse(
                     get("RAG_STRATEGY"),
                     "RAG_STRATEGY",
-                    "agentic or full-context",
-                    Strategy::Agentic,
-                )?,
+                    Strategy::RUNTIME,
+                    RuntimeStrategy(Strategy::Agentic),
+                )?
+                .0,
                 model: get("RAG_MODEL").unwrap_or(DEFAULT_MODEL).to_owned(),
                 api_key: get("ANTHROPIC_API_KEY").map(Secret::new),
                 base_url: get("ANTHROPIC_BASE_URL")
@@ -171,6 +253,17 @@ impl Config {
                     "RAG_CITATION_CHECK",
                     true,
                 )?,
+                harness: HarnessConfig {
+                    command: get("RAG_HARNESS_CLAUDE").unwrap_or("claude").to_owned(),
+                    workspace: get("RAG_HARNESS_WORKSPACE").map(std::path::PathBuf::from),
+                    auth: parse(
+                        get("RAG_HARNESS_AUTH"),
+                        "RAG_HARNESS_AUTH",
+                        "auto, api-key, oauth-token or login",
+                        HarnessAuth::Auto,
+                    )?,
+                    oauth_token: get("CLAUDE_CODE_OAUTH_TOKEN").map(Secret::new),
+                },
             },
         })
     }
@@ -266,7 +359,7 @@ mod tests {
     fn answering_settings_are_read_and_checked() {
         let llm = Config::from_map(&env(&[
             ("RAG_MODE", "mock"),
-            ("RAG_STRATEGY", "full-context"),
+            ("RAG_STRATEGY", "single-shot"),
             ("RAG_MODEL", "claude-haiku-5-5"),
             ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9/"),
             ("RAG_CITATION_CHECK", "off"),
@@ -275,7 +368,7 @@ mod tests {
         .unwrap()
         .llm;
         assert_eq!(llm.mode, Mode::Mock);
-        assert_eq!(llm.strategy, Strategy::FullContext);
+        assert_eq!(llm.strategy, Strategy::SingleShot);
         assert_eq!(llm.base_url, "http://127.0.0.1:9");
         assert!(!llm.check_citations);
         assert_eq!(llm.top_k, 3);
@@ -283,6 +376,9 @@ mod tests {
             ("RAG_MODE", "fake"),
             ("RAG_EFFORT", "extreme"),
             ("RAG_FALLBACKS", "maybe"),
+            ("RAG_STRATEGY", "full-context"),
+            ("RAG_STRATEGY", "harness"),
+            ("RAG_HARNESS_AUTH", "password"),
         ] {
             let error = Config::from_map(&env(&[(name, value)])).unwrap_err();
             assert!(error.to_string().starts_with(name), "{error}");

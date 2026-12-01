@@ -45,7 +45,7 @@ enum Command {
         /// `llm` (needs `ANTHROPIC_API_KEY`) or `mock` (no model); default `RAG_MODE`.
         #[arg(long)]
         mode: Option<String>,
-        /// `agentic` or `full-context`; default `RAG_STRATEGY`.
+        /// `agentic` or `single-shot`; default `RAG_STRATEGY`.
         #[arg(long)]
         strategy: Option<String>,
         /// Print the whole response as JSON (retrieved chunks, tool calls, usage, trace id).
@@ -68,6 +68,19 @@ enum Command {
         out: PathBuf,
         #[command(flatten)]
         corpus: CorpusArgs,
+    },
+    /// Copy the allowlisted documents of every repository from the corpus cache to a folder:
+    /// the workspace the `harness` strategy answers from (`RAG_HARNESS_WORKSPACE`).
+    Workspace {
+        /// The folder to fill (created; must be empty or absent).
+        #[arg(long)]
+        out: PathBuf,
+        /// The corpus manifest.
+        #[arg(long, env = "RAG_CORPUS", default_value = "corpus.toml")]
+        manifest: PathBuf,
+        /// Where `docs-rag ingest` fetched the repositories.
+        #[arg(long, env = "RAG_CORPUS_CACHE", default_value = ".corpus")]
+        cache: PathBuf,
     },
 }
 
@@ -112,8 +125,13 @@ struct EvalArgs {
     /// Print JSON instead of a Markdown report.
     #[arg(long)]
     json: bool,
-    /// Answer evaluation: strategies to run (repeatable; default both).
-    #[arg(long = "strategy", value_name = "agentic|full-context")]
+    /// Answer evaluation: strategies to run (repeatable; default agentic and single-shot).
+    /// `full-context` is the costly baseline: about $2 for its first question. `harness` runs
+    /// Claude Code (`claude -p`) over `RAG_HARNESS_WORKSPACE`.
+    #[arg(
+        long = "strategy",
+        value_name = "agentic|single-shot|harness|full-context"
+    )]
     strategies: Vec<String>,
     /// Answer evaluation: only these question ids (comma-separated).
     #[arg(long, value_delimiter = ',')]
@@ -163,6 +181,11 @@ async fn run(command: Command, config: Config) -> ExitCode {
         Command::Healthcheck => unreachable!("handled before the runtime starts"),
         Command::Ingest(args) => ingest(&config, args).await,
         Command::Snapshot { out, corpus } => snapshot(&out, corpus).await,
+        Command::Workspace {
+            out,
+            manifest,
+            cache,
+        } => workspace(&out, &manifest, &cache),
         Command::Search {
             query,
             repo,
@@ -369,6 +392,34 @@ async fn search(
     ExitCode::SUCCESS
 }
 
+fn workspace(
+    out: &std::path::Path,
+    manifest: &std::path::Path,
+    cache: &std::path::Path,
+) -> ExitCode {
+    let manifest = match Manifest::load(manifest) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            eprintln!("docs-rag: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if std::fs::read_dir(out).is_ok_and(|mut d| d.next().is_some()) {
+        eprintln!("docs-rag: {} is not empty", out.display());
+        return ExitCode::FAILURE;
+    }
+    match docs_rag_rs::harness::prepare_workspace(&manifest, cache, out) {
+        Ok(files) => {
+            eprintln!("Copied {files} documents to {}", out.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("docs-rag: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 async fn eval(config: &Config, args: EvalArgs) -> ExitCode {
     if let Some(path) = &args.judge_check {
         return judge_check(config, path, &args).await;
@@ -426,12 +477,12 @@ fn eval_client(config: &Config) -> Option<AnthropicClient> {
 async fn answer_eval(config: &Config, golden: &eval::Golden, args: &EvalArgs) -> ExitCode {
     let mut strategies = Vec::new();
     for name in if args.strategies.is_empty() {
-        vec!["agentic".to_owned(), "full-context".to_owned()]
+        vec!["agentic".to_owned(), "single-shot".to_owned()]
     } else {
         args.strategies.clone()
     } {
         let Ok(strategy) = name.parse::<Strategy>() else {
-            eprintln!("docs-rag: --strategy must be agentic or full-context");
+            eprintln!("docs-rag: --strategy must be agentic, single-shot, harness or full-context");
             return ExitCode::from(2);
         };
         strategies.push(strategy);
@@ -544,8 +595,11 @@ async fn ask(
         config.llm.mode = mode;
     }
     if let Some(strategy) = strategy {
-        let Ok(strategy) = strategy.parse() else {
-            eprintln!("docs-rag: --strategy must be agentic or full-context, got {strategy:?}");
+        let Some(strategy) = Strategy::parse_runtime(strategy) else {
+            eprintln!(
+                "docs-rag: --strategy must be {}, got {strategy:?} (full-context runs only in `docs-rag eval`)",
+                Strategy::RUNTIME
+            );
             return ExitCode::FAILURE;
         };
         config.llm.strategy = strategy;
@@ -591,10 +645,7 @@ async fn ask(
     eprintln!(
         "\n[{} · {} · {} tool rounds · {} in / {} out tokens ({} cached) · {} dropped citations · trace {}]",
         answer.model.as_deref().unwrap_or("mock"),
-        match answer.strategy {
-            Strategy::Agentic => "agentic",
-            Strategy::FullContext => "full-context",
-        },
+        answer.strategy.name(),
         answer.rounds,
         answer.usage.input_tokens,
         answer.usage.output_tokens,

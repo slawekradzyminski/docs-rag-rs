@@ -226,11 +226,15 @@ async fn both_strategies_are_answered_graded_and_reported() {
         &Docs::new(),
         &config(),
         &questions,
-        &options(vec![Strategy::Agentic, Strategy::FullContext]),
+        &options(vec![
+            Strategy::Agentic,
+            Strategy::SingleShot,
+            Strategy::FullContext,
+        ]),
     )
     .await
     .unwrap();
-    assert_eq!(results.len(), 4);
+    assert_eq!(results.len(), 6);
     for r in &results {
         assert_eq!(r.verdict, Some(Verdict::Correct), "{r:?}");
         assert!(r.error.is_none());
@@ -252,6 +256,16 @@ async fn both_strategies_are_answered_graded_and_reported() {
         full.retrieval_recall, None,
         "full context retrieves everything"
     );
+    let single = results
+        .iter()
+        .find(|r| r.id == "q1" && r.strategy == Strategy::SingleShot)
+        .unwrap();
+    assert_eq!(
+        single.retrieval_recall,
+        Some(1.0),
+        "single shot keeps its hits"
+    );
+    assert_eq!(single.tool_calls, 0);
     assert!(results.iter().any(|r| r.id == "q2" && r.refused));
 
     let report = AnswerReport::new(&config(), "claude-haiku-5-5", "test", results);
@@ -263,12 +277,12 @@ async fn both_strategies_are_answered_graded_and_reported() {
     assert_eq!(agentic.citation_validity, Some(1.0));
     let markdown = report.markdown();
     assert!(
-        markdown.contains("| Metric | agentic | full-context |"),
+        markdown.contains("| Metric | agentic | single-shot | full-context |"),
         "{markdown}"
     );
     assert!(!markdown.contains("## Answers that were not correct"));
-    // Two answer calls (agentic) or one (full context), one judge call, per question.
-    assert_eq!(fake.calls.load(Ordering::SeqCst), 2 * 3 + 2 * 2);
+    // Two answer calls (agentic) or one (single shot, full context), one judge call, per question.
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 2 * 3 + 2 * 2 + 2 * 2);
 }
 
 #[tokio::test]

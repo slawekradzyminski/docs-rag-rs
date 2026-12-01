@@ -107,7 +107,11 @@ async fn bad_input_is_a_400() {
         ),
         (
             post(&json!({"question": "x", "strategy": "magic"})),
-            "strategy must be agentic or full-context",
+            "strategy must be agentic or single-shot",
+        ),
+        (
+            post(&json!({"question": "x", "strategy": "full-context"})),
+            "strategy must be agentic or single-shot",
         ),
         (
             post(&json!({"question": "x".repeat(4001)})),
