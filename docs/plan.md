@@ -216,6 +216,25 @@ awesome-localstack, on a branch from `origin/main`:
 Exit: the PR is green, and the stack with the overlay answers through HTTP,
 MCP and the CLI.
 
+**Built 2026-12-01; the PR's CI is pending.** docs-rag-rs:
+- `serve` (`POST /ask`, `GET /search`, `GET /sources`, `GET /health`; llm mode without a
+  key refuses to start).
+- An index snapshot built from `corpus.toml` during the image build and loaded on start.
+- The image `slawekradzyminski/docs-rag-rs:0.1.0` (amd64 and arm64), published by the tag
+  workflow.
+
+The repository is public; changes go straight to `master`.
+
+awesome-localstack [PR #136](https://github.com/slawekradzyminski/awesome-localstack/pull/136)
+(branch `docs-rag-overlay` from `origin/main` at 51e8ddd, PostgreSQL 19):
+- `docker-compose.rag.yml` with its own `docs_rag` database and role, created by a one-shot.
+- `scripts/verify-rag-local-only.sh` and `scripts/verify-docs-rag.sh`, both in CI.
+- ADR **11** (ADR 10 became "No metrics stack in production" on main), `docs/DOCS_RAG.md`,
+  a wiki page, and the README and PROFILE_URLS entries.
+
+With a real key, the overlay answered correctly over HTTP, the CLI and MCP `ask`. Claude Code
+answered through the overlay's MCP command.
+
 ### Phase 5: evaluation harness
 
 Grow the golden dataset to about 80 questions, each with required facts and
@@ -249,10 +268,10 @@ stays whichever wins.
 ## Open questions for the user
 
 - Should the repository be public from the start, like the other `-rs`
-  repositories?
+  repositories? **Yes.**
 - Is it OK to push straight to `master` in this repository, the way
-  ollama-mock-rs works, or should changes go through pull requests?
+  ollama-mock-rs works, or should changes go through pull requests? **Straight to `master`.**
 - Default model for answers: `claude-sonnet-5-5` (better answers) or
-  `claude-haiku-5-5` (cheaper for students)?
+  `claude-haiku-5-5` (cheaper for students)? **`claude-sonnet-5-5`.**
 - Phase 4 publishes an image to Docker Hub: same account as the other
-  services?
+  services? **Yes.**
