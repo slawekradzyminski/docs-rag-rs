@@ -4,6 +4,9 @@
 
 pub mod api;
 pub mod config;
+pub mod corpus;
 pub mod db;
+pub mod eval;
 pub mod health;
+pub mod index;
 pub mod logging;

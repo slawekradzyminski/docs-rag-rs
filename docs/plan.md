@@ -141,6 +141,19 @@ out-of-scope (must find nothing relevant). `eval --retrieval-only` reports
 recall@5, recall@10 and MRR and runs in CI with no key. Exit: recall@10 at
 least 0.85 on the dataset, the threshold kept as a CI gate.
 
+**Done 2026-12-01.** `corpus.toml` (the release-train pins: backend-rs v1.0.0, the other
+`-rs` services v1.1.0, frontend v3.15.1, consumer v3.6.0; awesome-localstack and the e2e
+tests at a commit), shallow fetch per ref or local checkouts (`--checkouts`, `--local`),
+Markdown, Compose and OpenAPI JSON chunkers, a credential filter, the schema, `ingest` and
+`search`. Search fuses an IDF-weighted full-text list (document frequencies from `ts_stat`,
+headings weighted 1.5×) with a literal identifier list (trigram index) by reciprocal rank
+fusion, at most two chunks per document before other documents get a turn. Golden dataset:
+41 questions (36 in scope, 5 out of scope); some expectations list alternative documents
+(`a | b`) where several documents state the same answer. First result: recall@5 0.722,
+recall@10 0.903, MRR 0.611; multi-hop is the weakest category (recall@10 0.625), which the
+agentic loop of phase 2 is meant to cover. CI ingests the corpus and gates on
+recall@10 ≥ 0.85.
+
 ### Phase 2: answers with Claude
 
 The provider trait, the Anthropic client (tool use, prompt caching, retries

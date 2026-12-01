@@ -22,9 +22,11 @@ pub fn router(state: AppState) -> Router {
 
 /// 200 with `{"status":"UP"}` when the database answers, 503 otherwise.
 async fn health(State(state): State<AppState>) -> impl IntoResponse {
-    match sqlx::query_scalar::<_, i32>("SELECT 1")
-        .fetch_one(&state.pool)
+    let probe = sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&state.pool);
+    match tokio::time::timeout(std::time::Duration::from_secs(2), probe)
         .await
+        .map_err(|_| "timed out".to_owned())
+        .and_then(|result| result.map_err(|e| e.to_string()))
     {
         Ok(_) => (StatusCode::OK, axum::Json(json!({"status": "UP"}))),
         Err(error) => {

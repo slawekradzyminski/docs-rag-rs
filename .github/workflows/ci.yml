@@ -43,6 +43,15 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --locked
+      - name: Retrieval evaluation (keyless gate)
+        # Fetches every repository of corpus.toml at its ref, indexes it and fails when
+        # recall@10 over the golden dataset drops below 0.85.
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          RAG_LOG: warn
+        run: |
+          cargo run --locked -- ingest
+          cargo run --locked -- eval --retrieval-only --min-recall10 0.85
       - name: Build runtime image
         run: docker build --tag docs-rag-rs:ci .
       - name: Container contract

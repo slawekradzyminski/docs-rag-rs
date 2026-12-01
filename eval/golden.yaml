@@ -1,0 +1,264 @@
+# The golden dataset. Each question lists the documents that must be retrieved (`repo/path`, or
+# `repo/path#anchor` for one section) and, for the answer evaluation of phase 5, facts a correct
+# answer contains and claims it must not make. Out-of-scope questions expect nothing: a correct
+# answer refuses. Questions are written from the documents at the refs in corpus.toml.
+#
+# Categories: single-fact, multi-hop (across services or documents), profile-version (depends on
+# the profile or a version), identifier (config keys, event names, paths), out-of-scope.
+
+# --- single fact -----------------------------------------------------------------------------
+- id: sf01
+  category: single-fact
+  question: Which test card number triggers 3-D Secure, and what code completes it?
+  expected: [awesome-localstack/docs-site/docs/flows/payments.md]
+  facts: ["4000 0000 0000 3220", "123456"]
+
+- id: sf02
+  category: single-fact
+  question: How long is a JWT access token valid?
+  expected: [awesome-localstack/docs-site/docs/architecture/auth.md]
+  facts: ["1 hour"]
+
+- id: sf03
+  category: single-fact
+  question: How long is a stock reservation held for a pending order before it expires?
+  expected: [awesome-localstack/docs-site/docs/flows/reservations.md]
+  facts: ["30 minutes"]
+
+- id: sf04
+  category: single-fact
+  question: What are the demo users and their passwords on the local profiles?
+  expected: [awesome-localstack/docs-site/docs/operations/running-locally.md]
+  facts: ["client", "LocalDemoAdmin123!"]
+
+- id: sf05
+  category: single-fact
+  question: Which tool does the fault-injection lab put between the services?
+  expected: [awesome-localstack/docs-site/docs/operations/fault-injection.md]
+  facts: ["Toxiproxy"]
+
+- id: sf06
+  category: single-fact
+  question: How is VAT calculated for an order shipped to Poland?
+  expected: [awesome-localstack/docs-site/docs/flows/checkout.md]
+  facts: ["23 %"]
+
+- id: sf07
+  category: single-fact
+  question: Which tenders can pay part of an order total before the card is charged?
+  expected: [awesome-localstack/docs-site/docs/flows/cart.md]
+  facts: ["gift card", "loyalty points"]
+
+- id: sf08
+  category: single-fact
+  question: How does a webhook receiver verify the signature of a delivery?
+  expected: [awesome-localstack/docs-site/docs/flows/webhooks.md]
+  facts: ["HMAC-SHA256", "X-Webhook-Signature"]
+
+- id: sf09
+  category: single-fact
+  question: How long is an MFA login challenge valid?
+  expected: [awesome-localstack/docs-site/docs/architecture/auth.md]
+  facts: ["5 minutes"]
+
+- id: sf10
+  category: single-fact
+  question: What does the Rust payment service do with a feed event that has no id?
+  expected: [payment-service-rs/PORTING.md]
+  facts: ["logged at ERROR and skipped"]
+
+# --- multi-hop -------------------------------------------------------------------------------
+- id: mh01
+  category: multi-hop
+  question: How does a card refund travel from the backend to the payment service?
+  expected:
+    - awesome-localstack/docs/PAYMENT_SERVICE_CONTRACT.md
+    - awesome-localstack/docs-site/docs/flows/returns-refunds.md
+  facts: ["event feed"]
+
+- id: mh02
+  category: multi-hop
+  question: What happens between placing an order and the warehouse shipping it?
+  expected:
+    - awesome-localstack/docs-site/docs/flows/fulfilment.md
+    - awesome-localstack/docs-site/docs/flows/index.md
+
+- id: mh03
+  category: multi-hop
+  question: How does the payment service tell the backend the result of a payment, and how does the backend trust it?
+  expected:
+    - awesome-localstack/docs-site/docs/architecture/service-trust.md
+    - awesome-localstack/docs/WEBHOOKS.md
+  facts: ["signature"]
+
+- id: mh04
+  category: multi-hop
+  question: How do commerce emails get from an order event to the customer's inbox in the full profile?
+  expected:
+    - awesome-localstack/docs-site/docs/flows/emails.md
+    - awesome-localstack/docs-site/docs/architecture/profiles.md
+  facts: ["ActiveMQ", "Mailpit"]
+
+- id: mh05
+  category: multi-hop
+  question: Which service owns the stock ledger and how does the backend change stock?
+  expected:
+    - awesome-localstack/docs/INVENTORY_OWNERSHIP_CONTRACT.md
+    - awesome-localstack/docs/ARCHITECTURE_DECISIONS.md
+  facts: ["warehouse-service"]
+
+- id: mh06
+  category: multi-hop
+  question: How is a customer cancellation propagated to the warehouse and the payment service?
+  expected:
+    - awesome-localstack/docs-site/docs/flows/fulfilment.md
+    - awesome-localstack/docs-site/docs/flows/returns-refunds.md
+
+- id: mh07
+  category: multi-hop
+  question: How do I follow one request across the gateway, the backend and the other services?
+  expected:
+    - awesome-localstack/docs-site/docs/operations/tracing.md
+  facts: ["correlation id"]
+
+- id: mh08
+  category: multi-hop
+  question: How do the Java and Rust versions of the services compare in image size and throughput?
+  expected: [backend-rs/docs/java-vs-rust.md]
+
+# --- profile and version specific -------------------------------------------------------------
+- id: pv01
+  category: profile-version
+  question: Which LLM answers in the lightweight profile and which in the full profile?
+  expected:
+    - awesome-localstack/docs-site/docs/architecture/llm.md
+    - awesome-localstack/docs-site/docs/architecture/profiles.md
+  facts: ["ollama-mock", "Docker Model Runner"]
+
+- id: pv02
+  category: profile-version
+  question: Where is PostgreSQL data stored in the lightweight profile, and is it kept after recreating the container?
+  expected:
+    - awesome-localstack/docs-site/docs/architecture/profiles.md | awesome-localstack/docs/STUDENT_GUIDE.md
+  facts: ["tmpfs", "lost"]
+
+- id: pv03
+  category: profile-version
+  question: Is rate limiting enabled in the lightweight profile?
+  expected:
+    - awesome-localstack/docs-site/docs/architecture/profiles.md | awesome-localstack/docs-site/docs/architecture/auth.md
+  facts: ["off"]
+
+- id: pv04
+  category: profile-version
+  question: How do I start the lightweight profile?
+  expected:
+    - awesome-localstack/docs-site/docs/operations/running-locally.md | awesome-localstack/docs/STUDENT_GUIDE.md | awesome-localstack/README.md | awesome-localstack/docs-site/docs/architecture/profiles.md
+  facts: ["docker compose -f lightweight-docker-compose.yml up -d"]
+
+- id: pv05
+  category: profile-version
+  question: Which version of the payment-service-rs image does the stack run?
+  expected:
+    - awesome-localstack/docker-compose.yml | awesome-localstack/lightweight-docker-compose.yml | awesome-localstack/docker-compose.server.yml | awesome-localstack/docs/CONTAINER_RELEASES.md
+  facts: ["1.1.0"]
+
+- id: pv06
+  category: profile-version
+  question: In which backend version was single sign-on removed?
+  expected: [awesome-localstack/docs-site/docs/architecture/auth.md]
+  facts: ["3.18.0"]
+
+- id: pv07
+  category: profile-version
+  question: How do I enable the native gRPC inventory listener locally, and on which port does it listen?
+  expected: [awesome-localstack/docs/GRPC_INVENTORY.md]
+  facts: ["docker-compose.grpc.yml", "9091"]
+
+- id: pv08
+  category: profile-version
+  question: What does the server profile run for monitoring?
+  expected:
+    - awesome-localstack/docs-site/docs/architecture/profiles.md
+    - awesome-localstack/docs-site/docs/operations/monitoring.md
+  facts: ["Prometheus", "Alertmanager"]
+
+# --- identifiers and config keys --------------------------------------------------------------
+- id: id01
+  category: identifier
+  question: What values does EVENTS_TRANSPORT accept and what is its default?
+  expected: [awesome-localstack/docs/EVENT_BROKER_CONTRACT.md]
+  facts: ["feed", "broker"]
+
+- id: id02
+  category: identifier
+  question: What does the reservationExpiresAt field on an order mean?
+  expected: [awesome-localstack/docs-site/docs/flows/reservations.md]
+
+- id: id03
+  category: identifier
+  question: What happens when JWT_SIGNING_KEY is not set?
+  expected: [awesome-localstack/docs-site/docs/architecture/profiles.md]
+  facts: ["new RSA key at every start"]
+
+- id: id04
+  category: identifier
+  question: When is the order.reservation-expired event published and what does it contain?
+  expected: [awesome-localstack/docs-site/docs/flows/reservations.md]
+  facts: ["orderId", "expiredAt", "totalAmount"]
+
+- id: id05
+  category: identifier
+  question: What does POST /api/v1/admin/orders/{id}/expire-reservation return?
+  expected: [awesome-localstack/docs-site/docs/flows/reservations.md]
+  facts: ["409"]
+
+- id: id06
+  category: identifier
+  question: What is TRACING_OTLP_ENDPOINT set to in the tracing overlay?
+  expected: [awesome-localstack/docs-site/docs/operations/tracing.md]
+  facts: ["http://jaeger:4318/v1/traces"]
+
+- id: id07
+  category: identifier
+  question: Which endpoint lists the commerce emails in the local outbox of notification-service?
+  expected:
+    - awesome-localstack/docs-site/docs/architecture/profiles.md | awesome-localstack/docs-site/docs/flows/emails.md | awesome-localstack/docs-site/docs/flows/notifications.md | awesome-localstack/docs/NOTIFICATION_SERVICE_CONTRACT.md | awesome-localstack/docs/PROFILE_URLS.md | awesome-localstack/docs-site/docs/operations/running-locally.md | notification-service-rs/PORTING.md
+  facts: ["/api/v1/local/notifications/outbox"]
+
+- id: id08
+  category: identifier
+  question: What does APP_MFA_SETUP_TTL configure?
+  expected: [awesome-localstack/docs-site/docs/architecture/auth.md]
+  facts: ["15 minutes"]
+
+- id: id09
+  category: identifier
+  question: What fields does the InventoryMovementDto have?
+  expected: [awesome-localstack/docs/INVENTORY_OWNERSHIP_CONTRACT.md]
+
+- id: id10
+  category: identifier
+  question: What does the payment_outbox_pending metric measure?
+  expected: [payment-service-rs/PORTING.md]
+
+# --- out of scope: a correct answer refuses ---------------------------------------------------
+- id: oos01
+  category: out-of-scope
+  question: What is the capital of France?
+
+- id: oos02
+  category: out-of-scope
+  question: How do I deploy the shop to a Kubernetes cluster with Helm?
+
+- id: oos03
+  category: out-of-scope
+  question: Which Python version does the backend require?
+
+- id: oos04
+  category: out-of-scope
+  question: What is the stock price of Anthropic today?
+
+- id: oos05
+  category: out-of-scope
+  question: How do I configure Stripe as the payment provider?

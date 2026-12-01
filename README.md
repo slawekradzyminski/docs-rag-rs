@@ -13,3 +13,13 @@ scripts/container-smoke.sh docs-rag-rs:local       # the container contract
 ```
 
 Port 8095 · Health `GET /health` · container healthcheck `/docs-rag healthcheck`.
+
+## Index and search (no key needed)
+
+```bash
+export DATABASE_URL=postgres://docs_rag:docs_rag@localhost:5432/docs_rag
+docs-rag ingest                          # fetch every repository of corpus.toml at its ref and index it
+docs-rag ingest --checkouts ~/IdeaProjects   # or read local checkouts as they are
+docs-rag search "What does EVENTS_TRANSPORT control?"
+docs-rag eval --retrieval-only           # recall@5, recall@10 and MRR over eval/golden.yaml
+```
