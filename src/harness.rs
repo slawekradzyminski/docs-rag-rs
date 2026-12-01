@@ -55,8 +55,11 @@ How to work:
 files by folder. Then use Grep (several patterns and wordings when the first find nothing; the \
 files are in English, so search in English whatever the question's language), Glob, and Read \
 the parts you need.
-- Prefer the documentation. Read the code when the documentation does not say, or to confirm a \
-detail, and say when an answer comes from code.
+- Use the documentation to find where things are, then check the details in the code. For a \
+question about behaviour (validation, defaults, limits, status codes, error messages, \
+configuration keys, the order of steps), find the code that implements it (Grep for the \
+identifier, the endpoint path or the message) and read it. Cite the code as well as the document.
+- When the documentation and the code disagree, say so and cite both: the code is what runs.
 - Answer only from what you read in these files. Do not fill gaps from general knowledge and do \
 not guess.
 

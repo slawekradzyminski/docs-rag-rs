@@ -258,6 +258,26 @@ over them through the CLI and MCP. Exit:
   - 25/30 held-out and 5/7 Polish questions correct;
   - the expected documents were among those consulted in 80 % of cases;
   - $0.09 a question, 8.6 s p50.
+- **0.2.1: verify in the code.** The prompt now sends the harness to the code for questions
+  about behaviour, and asks it to cite both sources and flag disagreements
+  ([report](../eval/reports/2026-12-01-kb-harness-code.md); same 77 questions and knowledge
+  base):
+
+  | | prefer the documentation | verify in the code |
+  | --- | ---: | ---: |
+  | In scope correct | 59/66 | **61/66** |
+  | Required facts present | 93.9 % | 96.6 % |
+  | Polish questions correct | 5/7 | 7/7 |
+  | Held-out questions correct | 25/30 | 27/30 |
+  | Answers citing code | 2/77 | 30/77 |
+  | Answers with an unsupported claim | 24 | 30 |
+  | Cost and p50 latency | $0.09, 8.6 s | $0.12, 11.8 s |
+
+  - Still none: no incorrect in-scope answer, no forbidden claim, no false refusal.
+  - The gain is two questions, within the noise of one run, but every sub-measure moves the same
+    way.
+  - More answers have an unsupported claim. Code citations point at whole files, and the judge's
+    60K-character excerpt budget may cut them.
 
 ### Phase 6: the testing lab
 
