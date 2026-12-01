@@ -61,10 +61,27 @@ enum Command {
     /// Container healthcheck: probes `GET /health` on the local port.
     #[command(alias = "health")]
     Healthcheck,
+    /// Write the chunked corpus to a file (no database): the index shipped in the image.
+    Snapshot {
+        /// The file to write.
+        #[arg(long)]
+        out: PathBuf,
+        #[command(flatten)]
+        corpus: CorpusArgs,
+    },
 }
 
 #[derive(clap::Args)]
 struct IngestArgs {
+    #[command(flatten)]
+    corpus: CorpusArgs,
+    /// Load this snapshot file instead of reading the repositories.
+    #[arg(long, conflicts_with_all = ["checkouts", "local"])]
+    snapshot: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
+struct CorpusArgs {
     /// The corpus manifest.
     #[arg(long, env = "RAG_CORPUS", default_value = "corpus.toml")]
     manifest: PathBuf,
@@ -126,6 +143,7 @@ async fn run(command: Command, config: Config) -> ExitCode {
         Command::Serve => serve(config).await,
         Command::Healthcheck => unreachable!("handled before the runtime starts"),
         Command::Ingest(args) => ingest(&config, args).await,
+        Command::Snapshot { out, corpus } => snapshot(&out, corpus).await,
         Command::Search {
             query,
             repo,
@@ -152,7 +170,29 @@ async fn run(command: Command, config: Config) -> ExitCode {
     }
 }
 
+/// The migrated pool, with `RAG_SNAPSHOT` loaded when the database does not hold it yet.
 async fn connect(config: &Config) -> Option<sqlx::PgPool> {
+    let pool = connect_bare(config).await?;
+    if let Some(path) = &config.snapshot {
+        match docs_rag_rs::snapshot::ensure(&pool, path).await {
+            Ok(Some(stats)) => tracing::info!(
+                "Loaded the index snapshot {}: {} sources, {} documents, {} chunks",
+                path.display(),
+                stats.sources,
+                stats.documents,
+                stats.chunks
+            ),
+            Ok(None) => tracing::debug!("The index already holds {}", path.display()),
+            Err(error) => {
+                eprintln!("docs-rag: {error}");
+                return None;
+            }
+        }
+    }
+    Some(pool)
+}
+
+async fn connect_bare(config: &Config) -> Option<sqlx::PgPool> {
     match db::connect_and_migrate(&config.database_url).await {
         Ok(pool) => Some(pool),
         Err(error) => {
@@ -165,23 +205,18 @@ async fn connect(config: &Config) -> Option<sqlx::PgPool> {
     }
 }
 
-async fn ingest(config: &Config, args: IngestArgs) -> ExitCode {
-    let manifest = match Manifest::load(&args.manifest) {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            eprintln!("docs-rag: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
+/// Fetches and chunks the corpus as `args` says.
+async fn collect(args: CorpusArgs) -> Result<Vec<corpus::Source>, String> {
+    let manifest = Manifest::load(&args.manifest).map_err(|e| e.to_string())?;
     let mut overrides = HashMap::new();
     for entry in &args.local {
         let Some((name, path)) = entry.split_once('=') else {
-            eprintln!("docs-rag: --local takes NAME=PATH, got {entry:?}");
-            return ExitCode::FAILURE;
+            return Err(format!("--local takes NAME=PATH, got {entry:?}"));
         };
         if !manifest.repos.iter().any(|r| r.name == name) {
-            eprintln!("docs-rag: --local {name}: no such repository in the manifest");
-            return ExitCode::FAILURE;
+            return Err(format!(
+                "--local {name}: no such repository in the manifest"
+            ));
         }
         overrides.insert(name.to_owned(), PathBuf::from(path));
     }
@@ -189,22 +224,11 @@ async fn ingest(config: &Config, args: IngestArgs) -> ExitCode {
         Some(dir) => Origin::Local(dir),
         None => Origin::Fetch(args.cache),
     };
-    let Some(pool) = connect(config).await else {
-        return ExitCode::FAILURE;
-    };
-    let collected =
-        tokio::task::spawn_blocking(move || corpus::collect(&manifest, &origin, &overrides)).await;
-    let sources = match collected {
-        Ok(Ok(sources)) => sources,
-        Ok(Err(error)) => {
-            eprintln!("docs-rag: {error}");
-            return ExitCode::FAILURE;
-        }
-        Err(error) => {
-            eprintln!("docs-rag: reading the corpus failed: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let sources =
+        tokio::task::spawn_blocking(move || corpus::collect(&manifest, &origin, &overrides))
+            .await
+            .map_err(|e| format!("reading the corpus failed: {e}"))?
+            .map_err(|e| e.to_string())?;
     for source in &sources {
         for refused in &source.refused {
             tracing::warn!(
@@ -219,6 +243,53 @@ async fn ingest(config: &Config, args: IngestArgs) -> ExitCode {
             tracing::warn!("Skipped {}/{path}: {reason}", source.spec.name);
         }
     }
+    Ok(sources)
+}
+
+async fn snapshot(out: &std::path::Path, args: CorpusArgs) -> ExitCode {
+    let sources = match collect(args).await {
+        Ok(sources) => sources,
+        Err(error) => {
+            eprintln!("docs-rag: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let chunks: usize = sources
+        .iter()
+        .flat_map(|s| &s.documents)
+        .map(|d| d.parsed.chunks.len())
+        .sum();
+    let repos = sources.len();
+    match docs_rag_rs::snapshot::write(out, sources) {
+        Ok(fingerprint) => {
+            println!(
+                "Wrote {} ({repos} sources, {chunks} chunks, sha256 {fingerprint})",
+                out.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("docs-rag: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn ingest(config: &Config, args: IngestArgs) -> ExitCode {
+    let sources = match &args.snapshot {
+        Some(path) => docs_rag_rs::snapshot::read(path).map(|(sources, _)| sources),
+        None => collect(args.corpus).await,
+    };
+    let sources = match sources {
+        Ok(sources) => sources,
+        Err(error) => {
+            eprintln!("docs-rag: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(pool) = connect_bare(config).await else {
+        return ExitCode::FAILURE;
+    };
     match index::replace(&pool, &sources).await {
         Ok(stats) => {
             for source in &sources {
@@ -411,12 +482,13 @@ async fn mcp(config: Config) -> ExitCode {
 
 async fn serve(config: Config) -> ExitCode {
     tracing::info!("Starting docs-rag {}", env!("CARGO_PKG_VERSION"));
-    let pool = match db::connect_and_migrate(&config.database_url).await {
-        Ok(pool) => pool,
-        Err(error) => {
-            tracing::error!("Cannot prepare the database: {error}");
-            return ExitCode::FAILURE;
-        }
+    // ADR 10: without a key the service refuses to start in llm mode.
+    if config.llm.mode == Mode::Llm && config.llm.api_key.is_none() {
+        eprintln!("docs-rag: {}", docs_rag_rs::llm::LlmError::MissingKey);
+        return ExitCode::FAILURE;
+    }
+    let Some(pool) = connect(&config).await else {
+        return ExitCode::FAILURE;
     };
     let listener = match tokio::net::TcpListener::bind(("0.0.0.0", config.port)).await {
         Ok(listener) => listener,
@@ -426,9 +498,12 @@ async fn serve(config: Config) -> ExitCode {
         }
     };
     tracing::info!("docs-rag listening on port {}", config.port);
-    let served = axum::serve(listener, api::router(api::AppState { pool: pool.clone() }))
-        .with_graceful_shutdown(shutdown_signal())
-        .await;
+    let served = axum::serve(
+        listener,
+        api::router(api::AppState::new(pool.clone(), config.llm.clone())),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await;
     pool.close().await;
     match served {
         Ok(()) => ExitCode::SUCCESS,

@@ -13,3 +13,4 @@ pub mod index;
 pub mod llm;
 pub mod logging;
 pub mod mcp;
+pub mod snapshot;

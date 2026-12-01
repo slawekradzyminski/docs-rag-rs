@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub use chunk::{Chunk, Parsed};
 
@@ -45,7 +45,7 @@ pub enum CorpusError {
     Fetch(#[from] fetch::FetchError),
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RepoSpec {
     pub name: String,
@@ -92,7 +92,8 @@ impl Manifest {
 }
 
 /// What a file is, which decides how it is chunked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Markdown,
     Compose,
@@ -123,7 +124,7 @@ impl Kind {
 }
 
 /// One file of a repository, chunked.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Document {
     pub path: String,
     pub kind: Kind,
@@ -139,13 +140,16 @@ pub struct Refused {
 }
 
 /// A repository checked out at its ref and read.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Source {
     pub spec: RepoSpec,
     pub commit: String,
     pub version: String,
     pub documents: Vec<Document>,
+    /// Reported at ingest; not part of a snapshot.
+    #[serde(skip)]
     pub refused: Vec<Refused>,
+    #[serde(skip)]
     pub skipped: Vec<(String, String)>,
 }
 

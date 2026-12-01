@@ -14,6 +14,22 @@ scripts/container-smoke.sh docs-rag-rs:local       # the container contract
 
 Port 8095 · Health `GET /health` · container healthcheck `/docs-rag healthcheck`.
 
+## HTTP API (`docs-rag serve`, the image's default command)
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /ask` `{"question": "...", "mode"?: "llm"\|"mock", "strategy"?: "agentic"\|"full-context"}` | Answer with citations, retrieved chunks, tool calls, token usage, trace id |
+| `GET /search?q=...&repo=...&k=...` | Ranked chunks, no model |
+| `GET /sources` | Indexed repositories and versions |
+| `GET /health` | 200 when the database answers |
+
+In `llm` mode `serve` refuses to start without `ANTHROPIC_API_KEY` (use `RAG_MODE=mock` without a
+key). The image carries the index as a snapshot (`/docs-rag-index.json`, built from
+`corpus.toml` during the image build) and loads it into the database on start, once per
+snapshot. `docs-rag snapshot --out FILE` writes one; `docs-rag ingest --snapshot FILE` loads one.
+Re-indexing from local checkouts runs from a local build (`docs-rag ingest --checkouts DIR`); the
+image has no git.
+
 ## Index and search (no key needed)
 
 ```bash

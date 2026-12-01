@@ -9,7 +9,7 @@
 [[repo]]
 name = "awesome-localstack"
 url = "https://github.com/slawekradzyminski/awesome-localstack.git"
-ref = "93e0fc413d70180b1ffcd4afc8b5db40bac3314a"
+ref = "51e8ddd6adc665d88132ea2b338acdf2d8f5cc0a"
 include = [
     "README.md",
     "AGENTS.md",

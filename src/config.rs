@@ -108,6 +108,8 @@ pub enum ConfigError {
 pub struct Config {
     pub database_url: String,
     pub port: u16,
+    /// `RAG_SNAPSHOT`: an index file loaded into the database before the index is read.
+    pub snapshot: Option<std::path::PathBuf>,
     pub llm: LlmConfig,
 }
 
@@ -116,6 +118,7 @@ impl fmt::Debug for Config {
         f.debug_struct("Config")
             .field("database_url", &redact_url(&self.database_url))
             .field("port", &self.port)
+            .field("snapshot", &self.snapshot)
             .field("llm", &self.llm)
             .finish()
     }
@@ -133,6 +136,7 @@ impl Config {
                 .unwrap_or(DEFAULT_DATABASE_URL)
                 .to_owned(),
             port: parse(get("RAG_PORT"), "RAG_PORT", "a port number", DEFAULT_PORT)?,
+            snapshot: get("RAG_SNAPSHOT").map(std::path::PathBuf::from),
             llm: LlmConfig {
                 mode: parse(get("RAG_MODE"), "RAG_MODE", "llm or mock", Mode::Llm)?,
                 strategy: parse(

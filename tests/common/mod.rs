@@ -19,7 +19,8 @@ use std::time::Duration;
 use sqlx::PgPool;
 
 /// The production PostgreSQL image (awesome-localstack's Compose pin).
-const IMAGE: &str = "postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55";
+const IMAGE: &str =
+    "postgres:19.0-trixie@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e";
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -73,7 +74,7 @@ fn start_container() -> String {
             "127.0.0.1::5432",
         ])
         .args(["-e", "POSTGRES_PASSWORD=postgres"])
-        .args(["--tmpfs", "/var/lib/postgresql/data", IMAGE])
+        .args(["--tmpfs", "/var/lib/postgresql", IMAGE])
         .args(["-c", "max_connections=300", "-c", "fsync=off"])
         .output()
         .expect("docker run");

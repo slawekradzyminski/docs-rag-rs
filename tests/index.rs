@@ -228,3 +228,56 @@ async fn sources_list_versions_and_sizes() {
         ["docs/EVENTS.md", "docs/NOISE.md", "docs/PROFILES.md"]
     );
 }
+
+#[tokio::test]
+async fn a_snapshot_is_loaded_once_even_by_concurrent_processes() {
+    let Some(pool) = common::migrated_pool().await else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("docs-rag-snapshot-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("index.json");
+    let written = docs_rag_rs::snapshot::write(&path, corpus()).unwrap();
+    let (sources, fingerprint) = docs_rag_rs::snapshot::read(&path).unwrap();
+    assert_eq!(written, fingerprint);
+    assert_eq!(sources.len(), 2);
+
+    let loads = futures_join(&pool, &path).await;
+    assert_eq!(loads.iter().filter(|l| l.is_some()).count(), 1, "{loads:?}");
+    assert_eq!(
+        index::loaded_snapshot(&pool).await.unwrap().as_deref(),
+        Some(fingerprint.as_str())
+    );
+    assert!(
+        docs_rag_rs::snapshot::ensure(&pool, &path)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // A manual ingest replaces it, and the snapshot loads again afterwards.
+    index::replace(&pool, &corpus()[..1]).await.unwrap();
+    assert_eq!(index::loaded_snapshot(&pool).await.unwrap(), None);
+    let again = docs_rag_rs::snapshot::ensure(&pool, &path)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.sources, 2);
+
+    std::fs::write(
+        &path,
+        br#"{"format": 99, "written_by": "x", "sources": []}"#,
+    )
+    .unwrap();
+    let error = docs_rag_rs::snapshot::read(&path).unwrap_err();
+    assert!(error.contains("format 99"), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+async fn futures_join(pool: &PgPool, path: &std::path::Path) -> Vec<Option<index::IndexStats>> {
+    let a = docs_rag_rs::snapshot::ensure(pool, path);
+    let b = docs_rag_rs::snapshot::ensure(pool, path);
+    let c = docs_rag_rs::snapshot::ensure(pool, path);
+    let (a, b, c) = tokio::join!(a, b, c);
+    vec![a.unwrap(), b.unwrap(), c.unwrap()]
+}

@@ -14,7 +14,7 @@ pub const TARGET_TOKENS: usize = 500;
 const MIN_BODY_CHARS: usize = 1;
 
 /// One piece of a document, before it is stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Chunk {
     /// Headings from the document's top to this section; empty for text before the first heading.
     pub heading_path: Vec<String>,
@@ -33,7 +33,7 @@ impl Chunk {
 }
 
 /// A parsed document: its title and chunks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Parsed {
     pub title: String,
     pub chunks: Vec<Chunk>,

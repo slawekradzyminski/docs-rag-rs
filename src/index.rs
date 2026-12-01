@@ -80,10 +80,115 @@ pub fn context_line(repo: &str, path: &str, heading_path: &[String], version: &s
     format!("{repo} · {path}{headings} · {version}")
 }
 
+/// Serializes every writer of the index (`ingest`, snapshot loads by several processes).
+const WRITE_LOCK: i64 = 0x0064_6f63_7372_6167;
+
 /// Replaces the whole index with `sources`, in one transaction: readers see the old index or
 /// the new one, never a mix.
 pub async fn replace(pool: &PgPool, sources: &[Source]) -> Result<IndexStats, sqlx::Error> {
+    Ok(write(pool, sources, None)
+        .await?
+        .expect("an unconditional write always writes"))
+}
+
+/// The fingerprint of the snapshot the index was loaded from, if it was.
+pub async fn loaded_snapshot(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT value FROM index_meta WHERE key = 'snapshot'")
+        .fetch_optional(pool)
+        .await
+}
+
+/// Replaces the index with a snapshot's sources unless it already holds that snapshot
+/// (`None` then). Concurrent callers wait for each other and load it once.
+pub async fn load_snapshot(
+    pool: &PgPool,
+    sources: &[Source],
+    fingerprint: &str,
+) -> Result<Option<IndexStats>, sqlx::Error> {
+    write(pool, sources, Some(fingerprint)).await
+}
+
+/// Inserts one source with its documents and chunks.
+async fn insert_source(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    source: &Source,
+    stats: &mut IndexStats,
+) -> Result<(), sqlx::Error> {
+    let source_id: i32 = sqlx::query_scalar(
+        "INSERT INTO sources (repo, url, git_ref, commit, version) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(&source.spec.name)
+    .bind(&source.spec.url)
+    .bind(&source.spec.git_ref)
+    .bind(&source.commit)
+    .bind(&source.version)
+    .fetch_one(&mut **tx)
+    .await?;
+    stats.sources += 1;
+    for document in &source.documents {
+        let document_id: i32 = sqlx::query_scalar(
+            "INSERT INTO documents (source_id, path, title, kind) VALUES ($1, $2, $3, $4) RETURNING id",
+        )
+        .bind(source_id)
+        .bind(&document.path)
+        .bind(&document.parsed.title)
+        .bind(document.kind.as_str())
+        .fetch_one(&mut **tx)
+        .await?;
+        stats.documents += 1;
+        for (ordinal, chunk) in document.parsed.chunks.iter().enumerate() {
+            let context = context_line(
+                &source.spec.name,
+                &document.path,
+                &chunk.heading_path,
+                &source.version,
+            );
+            let heading = if chunk.heading_path.is_empty() {
+                document.parsed.title.clone()
+            } else {
+                chunk.heading_path.join(" > ")
+            };
+            sqlx::query(
+                "INSERT INTO chunks (document_id, ordinal, part, heading_path, heading, anchor, content, indexed_text, token_count)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            )
+            .bind(document_id)
+            .bind(i32::try_from(ordinal).unwrap_or(i32::MAX))
+            .bind(i32::try_from(chunk.part).unwrap_or(i32::MAX))
+            .bind(&chunk.heading_path)
+            .bind(heading)
+            .bind(&chunk.anchor)
+            .bind(&chunk.text)
+            .bind(format!("{context}\n{}", chunk.text))
+            .bind(i32::try_from(chunk.tokens()).unwrap_or(i32::MAX))
+            .execute(&mut **tx)
+            .await?;
+            stats.chunks += 1;
+        }
+    }
+    Ok(())
+}
+
+async fn write(
+    pool: &PgPool,
+    sources: &[Source],
+    fingerprint: Option<&str>,
+) -> Result<Option<IndexStats>, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(WRITE_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    if let Some(fingerprint) = fingerprint {
+        let current: Option<String> =
+            sqlx::query_scalar("SELECT value FROM index_meta WHERE key = 'snapshot'")
+                .fetch_optional(&mut *tx)
+                .await?;
+        if current.as_deref() == Some(fingerprint) {
+            tx.commit().await?;
+            return Ok(None);
+        }
+    }
     sqlx::query("DELETE FROM sources").execute(&mut *tx).await?;
     let mut stats = IndexStats {
         sources: 0,
@@ -91,58 +196,7 @@ pub async fn replace(pool: &PgPool, sources: &[Source]) -> Result<IndexStats, sq
         chunks: 0,
     };
     for source in sources {
-        let source_id: i32 = sqlx::query_scalar(
-            "INSERT INTO sources (repo, url, git_ref, commit, version) VALUES ($1, $2, $3, $4, $5) RETURNING id",
-        )
-        .bind(&source.spec.name)
-        .bind(&source.spec.url)
-        .bind(&source.spec.git_ref)
-        .bind(&source.commit)
-        .bind(&source.version)
-        .fetch_one(&mut *tx)
-        .await?;
-        stats.sources += 1;
-        for document in &source.documents {
-            let document_id: i32 = sqlx::query_scalar(
-                "INSERT INTO documents (source_id, path, title, kind) VALUES ($1, $2, $3, $4) RETURNING id",
-            )
-            .bind(source_id)
-            .bind(&document.path)
-            .bind(&document.parsed.title)
-            .bind(document.kind.as_str())
-            .fetch_one(&mut *tx)
-            .await?;
-            stats.documents += 1;
-            for (ordinal, chunk) in document.parsed.chunks.iter().enumerate() {
-                let context = context_line(
-                    &source.spec.name,
-                    &document.path,
-                    &chunk.heading_path,
-                    &source.version,
-                );
-                let heading = if chunk.heading_path.is_empty() {
-                    document.parsed.title.clone()
-                } else {
-                    chunk.heading_path.join(" > ")
-                };
-                sqlx::query(
-                    "INSERT INTO chunks (document_id, ordinal, part, heading_path, heading, anchor, content, indexed_text, token_count)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-                )
-                .bind(document_id)
-                .bind(i32::try_from(ordinal).unwrap_or(i32::MAX))
-                .bind(i32::try_from(chunk.part).unwrap_or(i32::MAX))
-                .bind(&chunk.heading_path)
-                .bind(heading)
-                .bind(&chunk.anchor)
-                .bind(&chunk.text)
-                .bind(format!("{context}\n{}", chunk.text))
-                .bind(i32::try_from(chunk.tokens()).unwrap_or(i32::MAX))
-                .execute(&mut *tx)
-                .await?;
-                stats.chunks += 1;
-            }
-        }
+        insert_source(&mut tx, source, &mut stats).await?;
     }
     sqlx::query("DELETE FROM term_stats")
         .execute(&mut *tx)
@@ -156,8 +210,25 @@ pub async fn replace(pool: &PgPool, sources: &[Source]) -> Result<IndexStats, sq
     )
     .execute(&mut *tx)
     .await?;
+    match fingerprint {
+        Some(fingerprint) => {
+            sqlx::query(
+                "INSERT INTO index_meta (key, value) VALUES ('snapshot', $1)
+                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            )
+            .bind(fingerprint)
+            .execute(&mut *tx)
+            .await?;
+        }
+        None => {
+            // A manual ingest replaces whatever snapshot was loaded.
+            sqlx::query("DELETE FROM index_meta WHERE key = 'snapshot'")
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
     tx.commit().await?;
-    Ok(stats)
+    Ok(Some(stats))
 }
 
 static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
