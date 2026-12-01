@@ -69,6 +69,9 @@ The [full report](https://github.com/slawekradzyminski/docs-rag-rs/blob/master/e
 - **The harness answers.** `docs-rag ask` runs Claude Code headless (`claude -p`) in the
   knowledge base:
   - its tools are `Read`, `Grep` and `Glob` only;
+  - for questions about behaviour it checks the code, cites it next to the documentation and
+    flags where the two disagree (0.2.1: 61/66 correct, against 59/66 when it preferred the
+    documentation, at $0.12 against $0.09 a question);
   - it starts from an empty environment and runs `--bare` with the student's key, under a
     per-answer budget cap.
 
