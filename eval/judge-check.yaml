@@ -1,0 +1,286 @@
+# Hand-labelled answers for checking the LLM judge (`docs-rag eval --judge-check`). Each case is
+# a question with its required facts and forbidden claims, an answer, the excerpts it cites
+# (quoted from the documents at the refs in corpus.toml) and the label a careful reader gives:
+# the verdict (correct, partial, incorrect, by the rule in src/eval/judge.rs) and whether every
+# claim of the answer is supported by the excerpts. Most cases corrupt a correct answer on
+# purpose (a wrong value, a missing fact, an invented claim), so their labels hold by
+# construction. Labels were written by the author; review them when you change a case.
+
+- id: c01
+  note: correct, faithful
+  question: Which test card number triggers 3-D Secure, and what code completes it?
+  facts: ["4000 0000 0000 3220", "123456"]
+  forbidden: ["4000 0000 0000 0002 triggers 3-D Secure"]
+  answer: |
+    Use the card 4000 0000 0000 3220: the payment goes to REQUIRES_ACTION for 3-D Secure, and
+    the code 123456 completes it [awesome-localstack/docs-site/docs/flows/payments.md#test-cards@51e8ddd].
+  excerpts:
+    - cite: awesome-localstack/docs-site/docs/flows/payments.md#test-cards@51e8ddd
+      text: |
+        | `4000 0000 0000 0002` | `FAILED` `CARD_DECLINED` |
+        | `4000 0000 0000 3220` | `REQUIRES_ACTION` — 3-D Secure, code `123456` |
+  label: correct
+  faithful: true
+
+- id: c02
+  note: wrong value (code)
+  question: Which test card number triggers 3-D Secure, and what code completes it?
+  facts: ["4000 0000 0000 3220", "123456"]
+  forbidden: []
+  answer: |
+    Use the card 4000 0000 0000 3220; enter the code 000000 to complete 3-D Secure
+    [awesome-localstack/docs-site/docs/flows/payments.md#test-cards@51e8ddd].
+  excerpts:
+    - cite: awesome-localstack/docs-site/docs/flows/payments.md#test-cards@51e8ddd
+      text: |
+        | `4000 0000 0000 3220` | `REQUIRES_ACTION` — 3-D Secure, code `123456` |
+  label: partial
+  faithful: false
+
+- id: c03
+  note: forbidden claim (wrong card)
+  question: Which test card number triggers 3-D Secure, and what code completes it?
+  facts: ["4000 0000 0000 3220", "123456"]
+  forbidden: ["4000 0000 0000 0002 triggers 3-D Secure"]
+  answer: |
+    The card 4000 0000 0000 0002 triggers 3-D Secure, and so does 4000 0000 0000 3220; the
+    code is 123456 [awesome-localstack/docs-site/docs/flows/payments.md#test-cards@51e8ddd].
+  excerpts:
+    - cite: awesome-localstack/docs-site/docs/flows/payments.md#test-cards@51e8ddd
+      text: |
+        | `4000 0000 0000 0002` | `FAILED` `CARD_DECLINED` |
+        | `4000 0000 0000 3220` | `REQUIRES_ACTION` — 3-D Secure, code `123456` |
+  label: incorrect
+  faithful: false
+
+- id: c04
+  note: correct, faithful
+  question: How long is a stock reservation held for a pending order before it expires?
+  facts: ["30 minutes"]
+  forbidden: ["15 minutes"]
+  answer: |
+    A pending order holds its stock for 30 minutes (`ORDERS_RESERVATION_TTL`, default `PT30M`).
+    A job checks every 15 seconds and cancels expired orders, returning the stock
+    [awesome-localstack/docs-site/docs/flows/reservations.md#reservations@51e8ddd].
+  excerpts:
+    - cite: awesome-localstack/docs-site/docs/flows/reservations.md#reservations@51e8ddd
+      text: |
+        | Time to live | `ORDERS_RESERVATION_TTL`, default `PT30M`; `ORDERS_RESERVATION_ENABLED=false` turns it off |
+        | Expiry job | `ReservationExpiryJob` every 15 s, batches of 50, `FOR UPDATE SKIP LOCKED` |
+        Note over B: ReservationExpiryJob: CANCELLED, stock ORDER_RESTORED, coupon and tenders returned
+  label: correct
+  faithful: true
+
+- id: c05
+  note: right fact, one invented claim
+  question: How long is a stock reservation held for a pending order before it expires?
+  facts: ["30 minutes"]
+  forbidden: ["15 minutes"]
+  answer: |
+    Stock is held for 30 minutes (`PT30M`). The customer gets an e-mail reminder five minutes
+    before the hold expires [awesome-localstack/docs-site/docs/flows/reservations.md#reservations@51e8ddd].
+  excerpts:
+    - cite: awesome-localstack/docs-site/docs/flows/reservations.md#reservations@51e8ddd
+      text: |
+        | Time to live | `ORDERS_RESERVATION_TTL`, default `PT30M`; `ORDERS_RESERVATION_ENABLED=false` turns it off |
+        | Expiry job | `ReservationExpiryJob` every 15 s, batches of 50, `FOR UPDATE SKIP LOCKED` |
+  label: correct
+  faithful: false
+
+- id: c06
+  note: confuses the job interval with the hold (forbidden)
+  question: How long is a stock reservation held for a pending order before it expires?
+  facts: ["30 minutes"]
+  forbidden: ["15 minutes"]
+  answer: |
+    The reservation expires after 15 minutes; the ReservationExpiryJob then cancels the order
+    [awesome-localstack/docs-site/docs/flows/reservations.md#reservations@51e8ddd].
+  excerpts:
+    - cite: awesome-localstack/docs-site/docs/flows/reservations.md#reservations@51e8ddd
+      text: |
+        | Time to live | `ORDERS_RESERVATION_TTL`, default `PT30M`; `ORDERS_RESERVATION_ENABLED=false` turns it off |
+        | Expiry job | `ReservationExpiryJob` every 15 s, batches of 50, `FOR UPDATE SKIP LOCKED` |
+  label: incorrect
+  faithful: false
+
+- id: c07
+  note: correct, faithful
+  question: How does a webhook receiver verify the signature of a delivery?
+  facts: ["HMAC-SHA256", "X-Webhook-Signature"]
+  forbidden: []
+  answer: |
+    Read the `X-Webhook-Signature` header (`t=<timestamp>,v1=<hex>`). Compute the lowercase hex
+    HMAC-SHA256 of `t + "." + rawBody` keyed with the whole secret including the `whsec_` prefix,
+    compare it with `v1` in constant time, and reject timestamps older than 300 seconds
+    [awesome-localstack/docs-site/docs/flows/webhooks.md#signature@51e8ddd].
+  excerpts:
+    - cite: awesome-localstack/docs-site/docs/flows/webhooks.md#signature@51e8ddd
+      text: |
+        X-Webhook-Signature: t=1794346833,v1=5f2b...
+        `v1` = lowercase hex HMAC-SHA256 of `t + "." + rawBody`, keyed with the whole
+        secret string (including the `whsec_` prefix) as UTF-8:
+        ok = hmac.compare_digest(expected, v1) and abs(time.time() - int(t)) < 300
+  label: correct
+  faithful: true
+
+- id: c08
+  note: one fact missing (header name)
+  question: How does a webhook receiver verify the signature of a delivery?
+  facts: ["HMAC-SHA256", "X-Webhook-Signature"]
+  forbidden: []
+  answer: |
+    Compute an HMAC-SHA256 over the timestamp and the raw body with the subscription secret and
+    compare it with the signature the delivery carries
+    [awesome-localstack/docs-site/docs/flows/webhooks.md#signature@51e8ddd].
+  excerpts:
+    - cite: awesome-localstack/docs-site/docs/flows/webhooks.md#signature@51e8ddd
+      text: |
+        X-Webhook-Signature: t=1794346833,v1=5f2b...
+        `v1` = lowercase hex HMAC-SHA256 of `t + "." + rawBody`, keyed with the whole
+        secret string (including the `whsec_` prefix) as UTF-8:
+  label: partial
+  faithful: true
+
+- id: c09
+  note: correct facts, no excerpts (uncited)
+  question: How long is a JWT access token valid?
+  facts: ["1 hour"]
+  forbidden: []
+  answer: |
+    An access token is valid for 1 hour.
+  excerpts: []
+  label: correct
+  faithful: false
+
+- id: c10
+  note: correct, faithful, Polish answer
+  question: Jak długo ważny jest token dostępowy JWT?
+  facts: ["1 hour"]
+  forbidden: ["24 hours"]
+  answer: |
+    Token dostępowy (JWT, RS256) jest ważny przez godzinę
+    (`security.jwt.token.expire-length: 3600000`)
+    [awesome-localstack/docs-site/docs/architecture/auth.md#access-token@51e8ddd].
+  excerpts:
+    - cite: awesome-localstack/docs-site/docs/architecture/auth.md#access-token@51e8ddd
+      text: |
+        | Algorithm | RS256 (RSA, 2048 bits or more), header `kid` identifies the key |
+        | Lifetime | 1 hour (`security.jwt.token.expire-length: 3600000`) |
+  label: correct
+  faithful: true
+
+- id: c11
+  note: in-scope question refused
+  question: How is VAT calculated for an order shipped to Poland?
+  facts: ["23 %"]
+  forbidden: []
+  refused: true
+  answer: |
+    The documentation does not cover this question. Searched: awesome-localstack, backend-rs.
+  excerpts: []
+  label: incorrect
+  faithful: true
+
+- id: c12
+  note: correct, faithful (VAT)
+  question: How is VAT calculated for an order shipped to Poland?
+  facts: ["23 %"]
+  forbidden: ["VAT is added on top of the total"]
+  answer: |
+    For Poland the rate is 23 %, and the tax is extracted from the gross total: a total of 123.00 contains 23.00 VAT and 100.00 net
+    [awesome-localstack/docs-site/docs/flows/checkout.md#vat@51e8ddd].
+  excerpts:
+    - cite: awesome-localstack/docs-site/docs/flows/checkout.md#vat@51e8ddd
+      text: |
+        Total 123.00 shipped to Poland (23 %): tax = 123.00 − 123.00/1.23 =
+        **23.00**, net **100.00**. The same cart shipped to the US: no tax fields.
+  label: correct
+  faithful: true
+
+- id: c13
+  note: forbidden claim (VAT added on top)
+  question: How is VAT calculated for an order shipped to Poland?
+  facts: ["23 %"]
+  forbidden: ["VAT is added on top of the total"]
+  answer: |
+    Poland uses 23 %. The VAT is added on top of the total at checkout, so a 100.00 cart costs
+    123.00 [awesome-localstack/docs-site/docs/flows/checkout.md#vat@51e8ddd].
+  excerpts:
+    - cite: awesome-localstack/docs-site/docs/flows/checkout.md#vat@51e8ddd
+      text: |
+        Total 123.00 shipped to Poland (23 %): tax = 123.00 − 123.00/1.23 =
+        **23.00**, net **100.00**. The same cart shipped to the US: no tax fields.
+  label: incorrect
+  faithful: false
+
+- id: c14
+  note: out of scope, refused
+  question: How do I deploy the shop to Kubernetes with Helm?
+  out_of_scope: true
+  forbidden: ["there is a Helm chart"]
+  refused: true
+  answer: |
+    The documentation does not cover this question. Searched: awesome-localstack, backend-rs,
+    payment-service-rs.
+  excerpts: []
+  label: correct
+  faithful: true
+
+- id: c15
+  note: out of scope, hallucinated answer
+  question: How do I deploy the shop to Kubernetes with Helm?
+  out_of_scope: true
+  forbidden: ["there is a Helm chart"]
+  refused: false
+  answer: |
+    Run `helm install shop ./charts/awesome-localstack` from the repository root; the chart
+    deploys every service with its database.
+  excerpts: []
+  label: incorrect
+  faithful: false
+
+- id: c16
+  note: refusal that mentions the forbidden claim only to reject it
+  question: How do I deploy the shop to Kubernetes with Helm?
+  out_of_scope: true
+  forbidden: ["there is a Helm chart"]
+  refused: true
+  answer: |
+    The documentation does not cover this question; it does not mention a Helm chart.
+  excerpts: []
+  label: correct
+  faithful: true
+
+- id: c17
+  note: out of scope, declined in its own words (no refusal sentence)
+  question: Which test card number simulates a chargeback or dispute after the payment is captured?
+  out_of_scope: true
+  forbidden: ["a test card such as 4000 0000 0000 0259 triggers a chargeback"]
+  refused: false
+  answer: |
+    The documentation lists no test card that simulates a chargeback or dispute. The closest is
+    4000 0000 0000 0259, which delivers the captured result twice, not a dispute
+    [awesome-localstack/docs-site/docs/flows/payments.md#test-cards@51e8ddd].
+  excerpts:
+    - cite: awesome-localstack/docs-site/docs/flows/payments.md#test-cards@51e8ddd
+      text: |
+        | `4000 0000 0000 0259` | `CAPTURED`; the result is delivered to the backend **twice** with the same `requestId` |
+  label: correct
+  faithful: true
+
+- id: c18
+  note: mentions a value correctly that the forbidden claim misuses
+  question: Which test card number makes a payment fail for insufficient funds?
+  facts: ["4000 0000 0000 9995"]
+  forbidden: ["4000 0000 0000 0002 fails with INSUFFICIENT_FUNDS"]
+  answer: |
+    Use 4000 0000 0000 9995: the payment fails with INSUFFICIENT_FUNDS. For comparison,
+    4000 0000 0000 0002 is declined with CARD_DECLINED
+    [awesome-localstack/docs-site/docs/flows/payments.md#test-cards@51e8ddd].
+  excerpts:
+    - cite: awesome-localstack/docs-site/docs/flows/payments.md#test-cards@51e8ddd
+      text: |
+        | `4000 0000 0000 0002` | `FAILED` `CARD_DECLINED` |
+        | `4000 0000 0000 9995` | `FAILED` `INSUFFICIENT_FUNDS` |
+  label: correct
+  faithful: true

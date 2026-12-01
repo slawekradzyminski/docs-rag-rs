@@ -247,6 +247,30 @@ Markdown and JSON. Runs manually or on a schedule with the user's key, never
 in default CI. Exit: a first report comparing the two strategies, committed
 under `eval/reports/`.
 
+**Done 2026-12-01.**
+- **The dataset:** 77 questions, each in-scope one with required facts, most with forbidden claims:
+  - the 41 tuning questions;
+  - 36 held-out ones, written by a separate agent that saw only the corpus;
+  - `split` and `lang` fields; 8 questions in Polish; 11 out of scope.
+- **The judge:** `claude-haiku-5-5` with structured output checks every fact, every forbidden claim
+  and every claim of the answer against the excerpts it cites. The verdict follows from those
+  checks in code.
+- **The judge check:** `eval/judge-check.yaml` holds 18 hand-labelled cases, most of them
+  corrupted correct answers. The judge agreed on 18/18 verdicts and 17/18 faithfulness labels.
+- **The command:** `eval` without `--retrieval-only` (`--strategy`, `--only`, `--out`,
+  `--judge-check`) reports correctness, fact coverage, forbidden claims, faithfulness, citation
+  validity, refusals, the agent's retrieval recall and MRR, tokens, cost and latency. It breaks
+  results down by category, language and split, as Markdown and JSON.
+- **First report** ([findings](../eval/reports/2026-12-01-phase5-findings.md)), after three
+  dataset corrections:
+  - both strategies answer 62/66 in-scope questions correctly and refuse 11/11 out-of-scope ones;
+  - agentic costs $0.04 a question, full-context $0.11 plus about $2 for a cold cache (a
+    780K-token prompt);
+  - agentic stays the default.
+- **Overfitting is measured:** keyless recall@10 is 0.903 on the tuning questions, 0.678 on the
+  held-out ones and 0.571 on Polish ones. The agent compensates by searching again. The CI gate is
+  now a regression gate on the tuning split. The run cost about $14 in API usage.
+
 ### Phase 6: the testing lab
 
 Fault switches, documented like the fault-injection lab: `RAG_TOP_K`,

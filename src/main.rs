@@ -105,12 +105,31 @@ struct EvalArgs {
     /// Retrieval metrics only (no model, no key).
     #[arg(long)]
     retrieval_only: bool,
-    /// Fail (exit 1) when recall@10 over the in-scope questions is below this.
+    /// Fail (exit 1) when recall@10 over the in-scope tuning questions is below this (a
+    /// regression gate: the held-out questions are reported, never gated or tuned on).
     #[arg(long)]
     min_recall10: Option<f64>,
     /// Print JSON instead of a Markdown report.
     #[arg(long)]
     json: bool,
+    /// Answer evaluation: strategies to run (repeatable; default both).
+    #[arg(long = "strategy", value_name = "agentic|full-context")]
+    strategies: Vec<String>,
+    /// Answer evaluation: only these question ids (comma-separated).
+    #[arg(long, value_delimiter = ',')]
+    only: Vec<String>,
+    /// Answer evaluation: the judge model.
+    #[arg(long, env = "RAG_JUDGE_MODEL", default_value = eval::judge::DEFAULT_JUDGE_MODEL)]
+    judge_model: String,
+    /// Answer evaluation: questions in flight at once.
+    #[arg(long, default_value_t = 3)]
+    concurrency: usize,
+    /// Answer evaluation: write `<PREFIX>.md` and `<PREFIX>.json`.
+    #[arg(long, value_name = "PREFIX")]
+    out: Option<PathBuf>,
+    /// Check the judge against hand-labelled answers instead (no answers generated).
+    #[arg(long, value_name = "PATH")]
+    judge_check: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -351,6 +370,9 @@ async fn search(
 }
 
 async fn eval(config: &Config, args: EvalArgs) -> ExitCode {
+    if let Some(path) = &args.judge_check {
+        return judge_check(config, path, &args).await;
+    }
     let golden = match eval::Golden::load(&args.golden) {
         Ok(golden) => golden,
         Err(error) => {
@@ -359,8 +381,7 @@ async fn eval(config: &Config, args: EvalArgs) -> ExitCode {
         }
     };
     if !args.retrieval_only {
-        eprintln!("docs-rag: only --retrieval-only is implemented so far");
-        return ExitCode::from(2);
+        return answer_eval(config, &golden, &args).await;
     }
     let Some(pool) = connect(config).await else {
         return ExitCode::FAILURE;
@@ -377,16 +398,135 @@ async fn eval(config: &Config, args: EvalArgs) -> ExitCode {
     } else {
         print!("{}", report.markdown());
     }
+    let gated = report
+        .groups
+        .get("split:tuning")
+        .map_or(report.recall_at_10, |g| g.recall_at_10);
     match args.min_recall10 {
-        Some(min) if report.recall_at_10 < min => {
+        Some(min) if gated < min => {
             eprintln!(
-                "docs-rag: recall@10 {:.3} is below the gate {min:.3}",
-                report.recall_at_10
+                "docs-rag: recall@10 over the tuning questions {gated:.3} is below the gate {min:.3}"
             );
             ExitCode::FAILURE
         }
         _ => ExitCode::SUCCESS,
     }
+}
+
+fn eval_client(config: &Config) -> Option<AnthropicClient> {
+    match AnthropicClient::new(&config.llm) {
+        Ok(client) => Some(client),
+        Err(error) => {
+            eprintln!("docs-rag: {error}");
+            None
+        }
+    }
+}
+
+async fn answer_eval(config: &Config, golden: &eval::Golden, args: &EvalArgs) -> ExitCode {
+    let mut strategies = Vec::new();
+    for name in if args.strategies.is_empty() {
+        vec!["agentic".to_owned(), "full-context".to_owned()]
+    } else {
+        args.strategies.clone()
+    } {
+        let Ok(strategy) = name.parse::<Strategy>() else {
+            eprintln!("docs-rag: --strategy must be agentic or full-context");
+            return ExitCode::from(2);
+        };
+        strategies.push(strategy);
+    }
+    let questions: Vec<eval::Question> = golden
+        .questions
+        .iter()
+        .filter(|q| args.only.is_empty() || args.only.contains(&q.id))
+        .cloned()
+        .collect();
+    if questions.is_empty() {
+        eprintln!("docs-rag: no question matches --only");
+        return ExitCode::from(2);
+    }
+    let Some(client) = eval_client(config) else {
+        return ExitCode::FAILURE;
+    };
+    let Some(pool) = connect(config).await else {
+        return ExitCode::FAILURE;
+    };
+    let mut llm = config.llm.clone();
+    llm.mode = Mode::Llm;
+    let options = eval::answers::Options {
+        strategies,
+        judge_model: args.judge_model.clone(),
+        concurrency: args.concurrency,
+    };
+    let library = agent::PgLibrary(pool);
+    let results =
+        match eval::answers::run(&client, &client, &library, &llm, &questions, &options).await {
+            Ok(results) => results,
+            Err(error) => {
+                eprintln!("docs-rag: evaluation failed: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+    let report = eval::answers::AnswerReport::new(
+        &llm,
+        &args.judge_model,
+        &args.golden.display().to_string(),
+        results,
+    );
+    let json = serde_json::to_string_pretty(&report).expect("JSON");
+    let markdown = report.markdown();
+    if let Some(prefix) = &args.out {
+        for (extension, text) in [("md", &markdown), ("json", &json)] {
+            let path = prefix.with_extension(extension);
+            if let Err(error) = std::fs::write(&path, text) {
+                eprintln!("docs-rag: cannot write {}: {error}", path.display());
+                return ExitCode::FAILURE;
+            }
+            eprintln!("Wrote {}", path.display());
+        }
+    }
+    if args.json {
+        println!("{json}");
+    } else {
+        print!("{markdown}");
+    }
+    ExitCode::SUCCESS
+}
+
+async fn judge_check(config: &Config, path: &std::path::Path, args: &EvalArgs) -> ExitCode {
+    let cases = match eval::check::Cases::load(path) {
+        Ok(cases) => cases,
+        Err(error) => {
+            eprintln!("docs-rag: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(client) = eval_client(config) else {
+        return ExitCode::FAILURE;
+    };
+    let report = match eval::check::run(&client, &args.judge_model, &cases).await {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("docs-rag: judge check failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let markdown = report.markdown();
+    if let Some(prefix) = &args.out {
+        let path = prefix.with_extension("md");
+        if let Err(error) = std::fs::write(&path, &markdown) {
+            eprintln!("docs-rag: cannot write {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+        eprintln!("Wrote {}", path.display());
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report).expect("JSON"));
+    } else {
+        print!("{markdown}");
+    }
+    ExitCode::SUCCESS
 }
 
 async fn ask(

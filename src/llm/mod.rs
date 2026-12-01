@@ -4,6 +4,7 @@
 //! Keyless answers do not go through a provider at all: see `agent::mock_answer`.
 
 pub mod anthropic;
+pub mod pricing;
 
 use serde::Serialize;
 use serde_json::Value;

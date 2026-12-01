@@ -479,6 +479,7 @@ dependencies = [
  "axum",
  "chrono",
  "clap",
+ "futures-util",
  "globset",
  "hex",
  "http-body-util",

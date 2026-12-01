@@ -3,6 +3,10 @@
 //! documents; retrieval-only reports what they return, and the answer evaluation (with a model)
 //! checks that they are refused.
 
+pub mod answers;
+pub mod check;
+pub mod judge;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -46,7 +50,27 @@ pub struct Question {
     /// Claims a correct answer must not make (phase 5).
     #[serde(default)]
     pub forbidden: Vec<String>,
+    /// `tuning` (the questions retrieval was tuned on) or `holdout` (written later, unseen).
+    #[serde(default = "tuning")]
+    pub split: String,
+    /// The language of the question: `en` or `pl`.
+    #[serde(default = "english")]
+    pub lang: String,
+    /// Where the answer is stated, for reviewers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
 }
+
+fn tuning() -> String {
+    "tuning".to_owned()
+}
+
+fn english() -> String {
+    "en".to_owned()
+}
+
+pub const SPLITS: [&str; 2] = ["tuning", "holdout"];
+pub const LANGS: [&str; 2] = ["en", "pl"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Golden {
@@ -82,6 +106,24 @@ impl Golden {
                     question.id
                 )));
             }
+            if !SPLITS.contains(&question.split.as_str()) {
+                return Err(invalid(format!(
+                    "{}: unknown split {:?}",
+                    question.id, question.split
+                )));
+            }
+            if !LANGS.contains(&question.lang.as_str()) {
+                return Err(invalid(format!(
+                    "{}: unknown language {:?}",
+                    question.id, question.lang
+                )));
+            }
+            if !out_of_scope && question.facts.is_empty() {
+                return Err(invalid(format!(
+                    "{}: in-scope questions list the facts a correct answer contains",
+                    question.id
+                )));
+            }
             if let Some(bad) = question.expected.iter().find(|e| !e.contains('/')) {
                 return Err(invalid(format!(
                     "{}: expected {bad:?} is not repo/path",
@@ -110,23 +152,43 @@ pub fn matches(expected: &str, hit: &index::Hit) -> bool {
 }
 
 fn matches_one(expected: &str, hit: &index::Hit) -> bool {
-    let (document, anchor) = match expected.split_once('#') {
-        Some((document, anchor)) => (document, Some(anchor)),
+    matches_parts(expected, &hit.repo, &hit.path, &hit.anchor)
+}
+
+fn matches_parts(expected: &str, repo: &str, path: &str, anchor: &str) -> bool {
+    let (document, wanted) = match expected.split_once('#') {
+        Some((document, wanted)) => (document, Some(wanted)),
         None => (expected, None),
     };
-    let Some(path) = document
-        .strip_prefix(&hit.repo)
+    let Some(rest) = document
+        .strip_prefix(repo)
         .and_then(|p| p.strip_prefix('/'))
     else {
         return false;
     };
-    path == hit.path && anchor.is_none_or(|a| a == hit.anchor)
+    rest == path && wanted.is_none_or(|a| a == anchor)
+}
+
+/// [`matches`] for a citation string (`repo/path#anchor@version` or `repo/path@version`).
+pub fn matches_citation(expected: &str, citation: &str) -> bool {
+    let Some((located, _version)) = citation.rsplit_once('@') else {
+        return false;
+    };
+    let (document, anchor) = located.split_once('#').unwrap_or((located, ""));
+    let Some((repo, path)) = document.split_once('/') else {
+        return false;
+    };
+    expected
+        .split(" | ")
+        .any(|alternative| matches_parts(alternative.trim(), repo, path, anchor))
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct QuestionResult {
     pub id: String,
     pub category: String,
+    pub split: String,
+    pub lang: String,
     pub question: String,
     pub expected: Vec<String>,
     /// Citations of the top 10 chunks.
@@ -153,6 +215,8 @@ pub struct RetrievalReport {
     pub recall_at_10: f64,
     pub mrr: f64,
     pub categories: BTreeMap<String, CategoryScore>,
+    /// In-scope scores by `lang:<lang>` and `split:<split>`.
+    pub groups: BTreeMap<String, CategoryScore>,
     pub results: Vec<QuestionResult>,
 }
 
@@ -160,7 +224,7 @@ pub struct RetrievalReport {
     clippy::cast_precision_loss,
     reason = "counts are small; f64 is exact for them"
 )]
-fn ratio(part: usize, whole: usize) -> f64 {
+pub(crate) fn ratio(part: usize, whole: usize) -> f64 {
     if whole == 0 {
         0.0
     } else {
@@ -183,6 +247,8 @@ pub fn score(question: &Question, hits: &[index::Hit]) -> QuestionResult {
     QuestionResult {
         id: question.id.clone(),
         category: question.category.clone(),
+        split: question.split.clone(),
+        lang: question.lang.clone(),
         question: question.question.clone(),
         expected: question.expected.clone(),
         retrieved: top10.iter().map(|h| h.citation.clone()).collect(),
@@ -231,6 +297,27 @@ pub fn summarize(results: Vec<QuestionResult>) -> RetrievalReport {
             categories.insert((*category).to_owned(), mean(&of));
         }
     }
+    let mut groups = BTreeMap::new();
+    for (key, value) in LANGS
+        .iter()
+        .map(|l| ("lang", *l))
+        .chain(SPLITS.iter().map(|s| ("split", *s)))
+    {
+        let of: Vec<&QuestionResult> = in_scope
+            .iter()
+            .copied()
+            .filter(|r| {
+                if key == "lang" {
+                    r.lang == value
+                } else {
+                    r.split == value
+                }
+            })
+            .collect();
+        if !of.is_empty() {
+            groups.insert(format!("{key}:{value}"), mean(&of));
+        }
+    }
     RetrievalReport {
         in_scope: in_scope.len(),
         out_of_scope: results.len() - in_scope.len(),
@@ -238,6 +325,7 @@ pub fn summarize(results: Vec<QuestionResult>) -> RetrievalReport {
         recall_at_10: overall.recall_at_10,
         mrr: overall.mrr,
         categories,
+        groups,
         results,
     }
 }
@@ -274,6 +362,18 @@ impl RetrievalReport {
             "| **all in-scope** | {} | **{:.3}** | **{:.3}** | **{:.3}** |\n",
             self.in_scope, self.recall_at_5, self.recall_at_10, self.mrr
         );
+        if self.groups.len() > 2 {
+            out.push_str("| Group | Questions | Recall@5 | Recall@10 | MRR |\n");
+            out.push_str("| --- | ---: | ---: | ---: | ---: |\n");
+            for (name, score) in &self.groups {
+                let _ = writeln!(
+                    out,
+                    "| {name} | {} | {:.3} | {:.3} | {:.3} |",
+                    score.questions, score.recall_at_5, score.recall_at_10, score.mrr
+                );
+            }
+            out.push('\n');
+        }
         let misses: Vec<&QuestionResult> = self
             .results
             .iter()
@@ -362,8 +462,11 @@ mod tests {
             category: category.into(),
             question: "?".into(),
             expected: expected.iter().map(|e| (*e).to_owned()).collect(),
-            facts: vec![],
+            facts: vec!["f".into()],
             forbidden: vec![],
+            split: "tuning".into(),
+            lang: "en".into(),
+            evidence: None,
         }
     }
 

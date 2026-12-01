@@ -40,6 +40,10 @@ docs-rag search "What does EVENTS_TRANSPORT control?"
 docs-rag eval --retrieval-only           # recall@5, recall@10 and MRR over eval/golden.yaml
 ```
 
+CI gates on recall@10 ≥ 0.85 over the `tuning` questions, the ones retrieval was tuned on: a
+regression gate. The `holdout` questions (written later, by an agent that never saw the retrieval
+code) and the Polish ones are reported separately and never tuned on.
+
 ## Answers
 
 ```bash
@@ -61,6 +65,31 @@ docs-rag ask --json "..."                    # chunks, scores, tool calls, usage
 | `RAG_TOP_K` | `8` | Chunks per `search_docs` call |
 | `RAG_CITATION_CHECK` | `on` | `off` keeps unverified citations (flagged) |
 | `RAG_FALLBACKS` | `on` | Server-side refusal fallbacks for the models that support them |
+
+## Evaluation with a model
+
+Runs with your key, by hand, never in CI. Each run costs real money: the whole dataset through both
+strategies was about $12 on 2026-12-01, almost all of it the full-context strategy (its first
+question writes a ~780K-token prompt to the cache). Use `--strategy agentic` or `--only` for
+cheap runs.
+
+```bash
+export ANTHROPIC_API_KEY=...
+docs-rag eval --judge-check eval/judge-check.yaml        # is the judge still right? (< $0.01)
+docs-rag eval --only sf01,h09,h31                        # a few questions, both strategies
+docs-rag eval --strategy agentic --out eval/reports/$(date +%F)-answers   # writes .md and .json
+```
+
+Each answer is graded by an LLM judge (`claude-haiku-5-5`, `RAG_JUDGE_MODEL` or `--judge-model`
+to change it) with structured output: every required fact (present?), every forbidden claim
+(made?), and every claim of the answer against the excerpts it cites (supported?). The verdict
+comes from those checks in code: correct when every fact is present and no forbidden claim is
+made, partial when some are present, incorrect otherwise; an in-scope refusal is incorrect and
+an out-of-scope question is correct only when refused. `eval/judge-check.yaml` holds hand-labelled
+answers (most of them deliberate corruptions of a correct one) to check the judge before trusting
+it. The report compares the strategies on correctness, fact coverage, faithfulness, citation
+validity, refusals, the agent's retrieval recall and MRR, tokens, cost and latency, by category,
+language and split. Reports live in [eval/reports](eval/reports).
 
 ## MCP server
 
