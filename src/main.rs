@@ -148,10 +148,7 @@ async fn run(command: Command, config: Config) -> ExitCode {
             )
             .await
         }
-        Command::Mcp => {
-            eprintln!("docs-rag: not implemented yet");
-            ExitCode::from(2)
-        }
+        Command::Mcp => mcp(config).await,
     }
 }
 
@@ -395,6 +392,21 @@ async fn ask(
         answer.trace_id
     );
     ExitCode::SUCCESS
+}
+
+async fn mcp(config: Config) -> ExitCode {
+    let Some(pool) = connect(&config).await else {
+        return ExitCode::FAILURE;
+    };
+    tracing::info!("docs-rag MCP server on stdio");
+    let server = docs_rag_rs::mcp::DocsServer::new(agent::PgLibrary(pool), config.llm);
+    match docs_rag_rs::mcp::serve_stdio(server).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("docs-rag: MCP server failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 async fn serve(config: Config) -> ExitCode {

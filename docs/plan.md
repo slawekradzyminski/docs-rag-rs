@@ -186,6 +186,16 @@ an in-process transport. A manual check in Claude Code:
 `claude mcp add docs-rag -- docker compose run --rm -T docs-rag mcp`. Exit:
 Claude Code answers stack questions using only these tools.
 
+**Done 2026-12-01.** `mcp` (rmcp 3.12, stdio) with `search_docs`, `read_document`,
+`list_sources` (the same tool code the agent uses, read-only annotations) and `ask` (structured
+result: the whole answer object). Bad arguments come back as tool errors, not protocol
+errors; without a key `ask` names `ANTHROPIC_API_KEY` and the retrieval tools keep working.
+Seven tests drive the server through rmcp's client over an in-process duplex pipe against a
+real PostgreSQL. Manual check, before the Compose overlay exists: headless Claude Code
+(`claude -p` with a temporary `--mcp-config` pointing at the local binary, every built-in tool
+disallowed) answered two stack questions correctly with citations, calling only
+`mcp__docs-rag__search_docs`.
+
 ### Phase 4: HTTP API, image and Compose profile
 
 `serve` with the endpoints above; the distroless image; publish to Docker Hub

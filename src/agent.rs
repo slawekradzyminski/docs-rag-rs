@@ -361,6 +361,21 @@ struct Outcome {
     error: Option<String>,
 }
 
+/// Runs one of the retrieval tools (`search_docs`, `read_document`, `list_sources`) as the
+/// agent does, for other interfaces (the MCP server): the text the model would see, or an error.
+pub async fn call_tool<L: Library>(
+    library: &L,
+    top_k: usize,
+    name: &str,
+    input: &Value,
+) -> Result<String, String> {
+    let outcome = run_tool(library, top_k, name, input).await;
+    match outcome.error {
+        Some(error) => Err(error),
+        None => Ok(outcome.text),
+    }
+}
+
 async fn run_tool<L: Library>(library: &L, top_k: usize, name: &str, input: &Value) -> Outcome {
     let result = match name {
         "search_docs" => search_tool(library, top_k, input).await,

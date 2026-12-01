@@ -23,3 +23,37 @@ docs-rag ingest --checkouts ~/IdeaProjects   # or read local checkouts as they a
 docs-rag search "What does EVENTS_TRANSPORT control?"
 docs-rag eval --retrieval-only           # recall@5, recall@10 and MRR over eval/golden.yaml
 ```
+
+## Answers
+
+```bash
+ANTHROPIC_API_KEY=... docs-rag ask "How does a card refund reach the payment service?"
+docs-rag ask --mode mock "..."               # no key: the best chunks, quoted with citations
+docs-rag ask --strategy full-context "..."   # the whole corpus in one cached prompt (costly)
+docs-rag ask --json "..."                    # chunks, scores, tool calls, usage, trace id
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DATABASE_URL` | `postgres://docs_rag:docs_rag@localhost:5432/docs_rag` | The index |
+| `ANTHROPIC_API_KEY` | none | Your own key; needed in `llm` mode only, never logged |
+| `RAG_MODE` | `llm` | `llm` or `mock` |
+| `RAG_STRATEGY` | `agentic` | `agentic` or `full-context` |
+| `RAG_MODEL` | `claude-sonnet-5-5` | The answering model |
+| `RAG_EFFORT` | `medium` | `output_config.effort` |
+| `RAG_MAX_ROUNDS` | `6` | Tool rounds before the model must answer |
+| `RAG_TOP_K` | `8` | Chunks per `search_docs` call |
+| `RAG_CITATION_CHECK` | `on` | `off` keeps unverified citations (flagged) |
+| `RAG_FALLBACKS` | `on` | Server-side refusal fallbacks for the models that support them |
+
+## MCP server
+
+`docs-rag mcp` serves `search_docs`, `read_document`, `list_sources` and `ask` over stdio. The
+retrieval tools need no key, so your own agent does the reasoning. With a local build:
+
+```bash
+claude mcp add docs-rag --env DATABASE_URL=postgres://docs_rag:docs_rag@localhost:5432/docs_rag \
+  -- /path/to/docs-rag mcp
+```
+
+With the stack's Compose overlay (phase 4): `claude mcp add docs-rag -- docker compose run --rm -T docs-rag mcp`.

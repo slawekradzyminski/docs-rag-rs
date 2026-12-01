@@ -12,3 +12,4 @@ pub mod health;
 pub mod index;
 pub mod llm;
 pub mod logging;
+pub mod mcp;
