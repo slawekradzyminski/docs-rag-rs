@@ -306,6 +306,11 @@ over them through the CLI and MCP. Exit:
     (15 of 55 below it in 0.2.1). The judge should see the cited lines, not whole files.
   - "Cites an expected document" fell from 91 % to 59 %: the expected documents are
     documentation, and the harness now cites the code instead.
+- **0.2.3: the knowledge base follows the docs move.** awesome-localstack moved `docs/*.md`
+  into the wiki (`docs-site/docs/reference/`); the corpus pins it at `c9aa571` and the golden
+  dataset names the new paths. No code change. Keyless retrieval (`eval --search-only`), old
+  corpus and dataset against new: recall@10 0.811 → 0.818, recall@5 0.745 → 0.707, MRR
+  0.583 → 0.566 (34 more commits, 28 more documents in the ranking).
 
 ### Phase 6: the testing lab
 
