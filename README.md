@@ -50,7 +50,7 @@ docs-rag ask --json "..."           # documents consulted, tool calls, usage, co
 docs-rag ask --mode mock "..."      # no key: the best matching lines, quoted with citations
 docs-rag search EVENTS_TRANSPORT    # keyless search (BM25 over the files)
 docs-rag sources [--repo NAME]      # repositories and versions, or one repository's documents
-docs-rag read awesome-localstack/docs/EVENT_FEED.md [--anchor ...]
+docs-rag read awesome-localstack/docs-site/docs/reference/EVENT_FEED.md [--anchor ...]
 ```
 
 With Docker, from the image (the knowledge base is inside):

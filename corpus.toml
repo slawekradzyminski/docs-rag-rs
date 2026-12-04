@@ -11,7 +11,7 @@
 [[repo]]
 name = "awesome-localstack"
 url = "https://github.com/slawekradzyminski/awesome-localstack.git"
-ref = "51e8ddd6adc665d88132ea2b338acdf2d8f5cc0a"
+ref = "c9aa571ae7f94403fcb39c95d61b34544ef836a6"
 
 [[repo]]
 name = "backend-rs"

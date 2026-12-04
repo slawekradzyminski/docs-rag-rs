@@ -74,7 +74,7 @@
   category: multi-hop
   question: How does a card refund travel from the backend to the payment service?
   expected:
-    - awesome-localstack/docs/PAYMENT_SERVICE_CONTRACT.md
+    - awesome-localstack/docs-site/docs/reference/PAYMENT_SERVICE_CONTRACT.md
     - awesome-localstack/docs-site/docs/flows/returns-refunds.md
   facts: ["event feed"]
 
@@ -91,7 +91,7 @@
   question: How does the payment service tell the backend the result of a payment, and how does the backend trust it?
   expected:
     - awesome-localstack/docs-site/docs/architecture/service-trust.md
-    - awesome-localstack/docs/WEBHOOKS.md
+    - awesome-localstack/docs-site/docs/reference/WEBHOOKS.md
   facts: ["signature"]
 
 - id: mh04
@@ -106,8 +106,8 @@
   category: multi-hop
   question: Which service owns the stock ledger and how does the backend change stock?
   expected:
-    - awesome-localstack/docs/INVENTORY_OWNERSHIP_CONTRACT.md
-    - awesome-localstack/docs/ARCHITECTURE_DECISIONS.md
+    - awesome-localstack/docs-site/docs/reference/INVENTORY_OWNERSHIP_CONTRACT.md
+    - awesome-localstack/docs-site/docs/reference/ARCHITECTURE_DECISIONS.md
   facts: ["warehouse-service"]
 
 - id: mh06
@@ -145,7 +145,7 @@
   category: profile-version
   question: Where is PostgreSQL data stored in the lightweight profile, and is it kept after recreating the container?
   expected:
-    - awesome-localstack/docs-site/docs/architecture/profiles.md | awesome-localstack/docs/STUDENT_GUIDE.md
+    - awesome-localstack/docs-site/docs/architecture/profiles.md | awesome-localstack/docs-site/docs/reference/STUDENT_GUIDE.md
   facts: ["tmpfs", "lost"]
 
 - id: pv03
@@ -159,14 +159,14 @@
   category: profile-version
   question: How do I start the lightweight profile?
   expected:
-    - awesome-localstack/docs-site/docs/operations/running-locally.md | awesome-localstack/docs/STUDENT_GUIDE.md | awesome-localstack/README.md | awesome-localstack/docs-site/docs/architecture/profiles.md
+    - awesome-localstack/docs-site/docs/operations/running-locally.md | awesome-localstack/docs-site/docs/reference/STUDENT_GUIDE.md | awesome-localstack/README.md | awesome-localstack/docs-site/docs/architecture/profiles.md
   facts: ["docker compose -f lightweight-docker-compose.yml up -d"]
 
 - id: pv05
   category: profile-version
   question: Which version of the payment-service-rs image does the stack run?
   expected:
-    - awesome-localstack/docker-compose.yml | awesome-localstack/lightweight-docker-compose.yml | awesome-localstack/docker-compose.server.yml | awesome-localstack/docs/CONTAINER_RELEASES.md
+    - awesome-localstack/docker-compose.yml | awesome-localstack/lightweight-docker-compose.yml | awesome-localstack/docker-compose.server.yml | awesome-localstack/docs-site/docs/reference/CONTAINER_RELEASES.md
   facts: ["1.1.0"]
 
 - id: pv06
@@ -178,7 +178,7 @@
 - id: pv07
   category: profile-version
   question: How do I enable the native gRPC inventory listener locally, and on which port does it listen?
-  expected: [awesome-localstack/docs/GRPC_INVENTORY.md]
+  expected: [awesome-localstack/docs-site/docs/reference/GRPC_INVENTORY.md]
   facts: ["docker-compose.grpc.yml", "9091"]
 
 - id: pv08
@@ -195,7 +195,7 @@
 - id: id01
   category: identifier
   question: What values does EVENTS_TRANSPORT accept and what is its default?
-  expected: [awesome-localstack/docs/EVENT_BROKER_CONTRACT.md]
+  expected: [awesome-localstack/docs-site/docs/reference/EVENT_BROKER_CONTRACT.md]
   facts: ["feed", "broker"]
 
 - id: id02
@@ -232,7 +232,7 @@
   category: identifier
   question: Which endpoint lists the commerce emails in the local outbox of notification-service?
   expected:
-    - awesome-localstack/docs-site/docs/architecture/profiles.md | awesome-localstack/docs-site/docs/flows/emails.md | awesome-localstack/docs-site/docs/flows/notifications.md | awesome-localstack/docs/NOTIFICATION_SERVICE_CONTRACT.md | awesome-localstack/docs/PROFILE_URLS.md | awesome-localstack/docs-site/docs/operations/running-locally.md | notification-service-rs/PORTING.md
+    - awesome-localstack/docs-site/docs/architecture/profiles.md | awesome-localstack/docs-site/docs/flows/emails.md | awesome-localstack/docs-site/docs/flows/notifications.md | awesome-localstack/docs-site/docs/reference/NOTIFICATION_SERVICE_CONTRACT.md | awesome-localstack/docs-site/docs/reference/PROFILE_URLS.md | awesome-localstack/docs-site/docs/operations/running-locally.md | notification-service-rs/PORTING.md
   facts: ["/api/v1/local/notifications/outbox"]
 
 - id: id08
@@ -244,13 +244,13 @@
 - id: id09
   category: identifier
   question: What fields does the InventoryMovementDto have?
-  expected: [awesome-localstack/docs/INVENTORY_OWNERSHIP_CONTRACT.md]
+  expected: [awesome-localstack/docs-site/docs/reference/INVENTORY_OWNERSHIP_CONTRACT.md]
   facts: ["delta", "quantityAfter", "requestId", "createdAt"]
 
 - id: id10
   category: identifier
   question: What does the payment_outbox_pending metric measure?
-  expected: [awesome-localstack/docs/FAULT_INJECTION_LAB.md | payment-service-rs/PORTING.md]
+  expected: [awesome-localstack/docs-site/docs/reference/FAULT_INJECTION_LAB.md | payment-service-rs/PORTING.md]
   facts: ["a gauge", "pending payment results in payment.payment_outbox not yet delivered to the backend"]
 
 # --- out of scope: a correct answer refuses ---------------------------------------------------
@@ -289,10 +289,10 @@
   split: holdout
   lang: en
   question: "If I place an order and don't pay for it, how long is the stock held for me before the order gets cancelled?"
-  expected: ["awesome-localstack/docs-site/docs/flows/reservations.md | awesome-localstack/docs/STUDENT_GUIDE.md"]
+  expected: ["awesome-localstack/docs-site/docs/flows/reservations.md | awesome-localstack/docs-site/docs/reference/STUDENT_GUIDE.md"]
   facts: ["30 minutes", "RESERVATION_EXPIRED"]
   forbidden: ["the stock is held for 15 minutes"]
-  evidence: "awesome-localstack/docs/STUDENT_GUIDE.md: holds its stock until `reservationExpiresAt` (30 minutes); unpaid orders are then cancelled"
+  evidence: "awesome-localstack/docs-site/docs/reference/STUDENT_GUIDE.md: holds its stock until `reservationExpiresAt` (30 minutes); unpaid orders are then cancelled"
 
 - id: h02
   category: single-fact
@@ -319,70 +319,70 @@
   split: holdout
   lang: en
   question: "My webhook endpoint keeps failing. How does notification-service retry deliveries, and when does it stop trying altogether?"
-  expected: ["awesome-localstack/docs/NOTIFICATION_SERVICE_CONTRACT.md | awesome-localstack/docs-site/docs/architecture/service-trust.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/NOTIFICATION_SERVICE_CONTRACT.md | awesome-localstack/docs-site/docs/architecture/service-trust.md"]
   facts: ["doubling from 1 minute", "8 attempts", "20 consecutive failures disable the subscription"]
   forbidden: ["a delivery is attempted 10 times", "retries start at 30 seconds and double to 30 minutes"]
-  evidence: "awesome-localstack/docs/NOTIFICATION_SERVICE_CONTRACT.md: Retries double from 1 minute, eight attempts; 20 consecutive failures disable"
+  evidence: "awesome-localstack/docs-site/docs/reference/NOTIFICATION_SERVICE_CONTRACT.md: Retries double from 1 minute, eight attempts; 20 consecutive failures disable"
 
 - id: h05
   category: single-fact
   split: holdout
   lang: en
   question: "How long does the backend keep events in its internal event feed before deleting them?"
-  expected: ["awesome-localstack/docs/EVENT_FEED.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/EVENT_FEED.md"]
   facts: ["30 days", "P30D", "checked every hour (PT1H)"]
   forbidden: ["events are kept for 7 days"]
-  evidence: "awesome-localstack/docs/EVENT_FEED.md: deletes events recorded more than `events.retention` ago (default `P30D`, checked every `PT1H`)"
+  evidence: "awesome-localstack/docs-site/docs/reference/EVENT_FEED.md: deletes events recorded more than `events.retention` ago (default `P30D`, checked every `PT1H`)"
 
 - id: h06
   category: single-fact
   split: holdout
   lang: en
   question: "Is there a demo coupon that takes a fixed amount off instead of a percentage? What's the minimum order for it?"
-  expected: ["awesome-localstack/docs/COMMERCE_FULFILMENT.md | awesome-localstack/docs-site/docs/flows/cart.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/COMMERCE_FULFILMENT.md | awesome-localstack/docs-site/docs/flows/cart.md"]
   facts: ["SAVE50", "50.00 off", "minimum 300.00", "100 uses"]
   forbidden: ["WELCOME10 is a fixed amount coupon"]
-  evidence: "awesome-localstack/docs/COMMERCE_FULFILMENT.md: `SAVE50` (50.00 off from 300.00, 100 uses)"
+  evidence: "awesome-localstack/docs-site/docs/reference/COMMERCE_FULFILMENT.md: `SAVE50` (50.00 off from 300.00, 100 uses)"
 
 - id: h07
   category: single-fact
   split: holdout
   lang: en
   question: "How many PostgreSQL backups does the production server keep?"
-  expected: ["awesome-localstack/docs/PRODUCTION_BACKUPS.md | awesome-localstack/docs-site/docs/operations/backups.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/PRODUCTION_BACKUPS.md | awesome-localstack/docs-site/docs/operations/backups.md"]
   facts: ["7 daily archives", "4 weekly (Sunday) archives"]
   forbidden: ["the server keeps 30 daily archives"]
-  evidence: "awesome-localstack/docs/PRODUCTION_BACKUPS.md: 7 newest daily archives ... 4 newest Sunday archives"
+  evidence: "awesome-localstack/docs-site/docs/reference/PRODUCTION_BACKUPS.md: 7 newest daily archives ... 4 newest Sunday archives"
 
 - id: h08
   category: single-fact
   split: holdout
   lang: pl
   question: "Jakim loginem i hasłem zalogować się jako administrator w lokalnym profilu lightweight?"
-  expected: ["awesome-localstack/docs/STUDENT_GUIDE.md | awesome-localstack/README.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/STUDENT_GUIDE.md | awesome-localstack/README.md"]
   facts: ["admin", "LocalDemoAdmin123!"]
   forbidden: ["the admin password is admin"]
-  evidence: "awesome-localstack/docs/STUDENT_GUIDE.md: `admin` / `LocalDemoAdmin123!`"
+  evidence: "awesome-localstack/docs-site/docs/reference/STUDENT_GUIDE.md: `admin` / `LocalDemoAdmin123!`"
 
 - id: h09
   category: single-fact
   split: holdout
   lang: pl
   question: "Którego numeru karty testowej użyć, żeby płatność została odrzucona z powodu braku środków?"
-  expected: ["awesome-localstack/docs/PAYMENT_SERVICE_CONTRACT.md | awesome-localstack/docs/STUDENT_GUIDE.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/PAYMENT_SERVICE_CONTRACT.md | awesome-localstack/docs-site/docs/reference/STUDENT_GUIDE.md"]
   facts: ["4000 0000 0000 9995", "INSUFFICIENT_FUNDS"]
   forbidden: ["4000 0000 0000 0002 fails with INSUFFICIENT_FUNDS"]
-  evidence: "awesome-localstack/docs/PAYMENT_SERVICE_CONTRACT.md: `4000 0000 0000 9995` | `FAILED`, `INSUFFICIENT_FUNDS`"
+  evidence: "awesome-localstack/docs-site/docs/reference/PAYMENT_SERVICE_CONTRACT.md: `4000 0000 0000 9995` | `FAILED`, `INSUFFICIENT_FUNDS`"
 
 - id: h10
   category: single-fact
   split: holdout
   lang: pl
   question: "Jaki kod trzeba podać przy weryfikacji 3-D Secure, żeby płatność przeszła, i co się stanie przy innym kodzie?"
-  expected: ["awesome-localstack/docs/PAYMENT_SERVICE_CONTRACT.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/PAYMENT_SERVICE_CONTRACT.md"]
   facts: ["123456", "THREE_DS_FAILED"]
   forbidden: ["any code is accepted"]
-  evidence: "awesome-localstack/docs/PAYMENT_SERVICE_CONTRACT.md: `123456` captures the payment, any other code fails it with `THREE_DS_FAILED`"
+  evidence: "awesome-localstack/docs-site/docs/reference/PAYMENT_SERVICE_CONTRACT.md: `123456` captures the payment, any other code fails it with `THREE_DS_FAILED`"
 
 # ---------------------------------------------------------------- multi-hop (8)
 
@@ -392,7 +392,7 @@
   lang: en
   question: "I pay with the test card that settles late, but the order's stock hold expires before the payment settles. What happens to the order and to the payment?"
   expected:
-    - "awesome-localstack/docs/PAYMENT_SERVICE_CONTRACT.md"
+    - "awesome-localstack/docs-site/docs/reference/PAYMENT_SERVICE_CONTRACT.md"
     - "awesome-localstack/docs-site/docs/flows/reservations.md"
   facts: ["4000 0000 0000 0077 settles after 10 seconds", "order is CANCELLED with RESERVATION_EXPIRED", "409 Order is not payable", "payment VOIDED"]
   forbidden: ["the order becomes PAID"]
@@ -404,11 +404,11 @@
   lang: en
   question: "In the full profile, when an admin cancels an order that was already paid by card, how does payment-service find out, and where can I check that the refund happened?"
   expected:
-    - "awesome-localstack/docs/PAYMENT_SERVICE_CONTRACT.md"
-    - "awesome-localstack/docs/EVENT_BROKER_CONTRACT.md"
+    - "awesome-localstack/docs-site/docs/reference/PAYMENT_SERVICE_CONTRACT.md"
+    - "awesome-localstack/docs-site/docs/reference/EVENT_BROKER_CONTRACT.md"
   facts: ["card-refund.requested event", "queue awesome.commerce.events.payment-service", "GET /api/v1/orders/{orderId}/payments", "REFUNDED or PARTIALLY_REFUNDED"]
   forbidden: ["the backend calls POST /internal/v1/payments/refunds"]
-  evidence: "awesome-localstack/docs/EVENT_BROKER_CONTRACT.md: awesome.commerce.events.payment-service        filter: card-refund.requested"
+  evidence: "awesome-localstack/docs-site/docs/reference/EVENT_BROKER_CONTRACT.md: awesome.commerce.events.payment-service        filter: card-refund.requested"
 
 - id: h13
   category: multi-hop
@@ -416,11 +416,11 @@
   lang: en
   question: "With the full profile running, how does a shipping email from notification-service reach a mailbox I can open, and which consumer setting decides which queue it reads?"
   expected:
-    - "awesome-localstack/docs/NOTIFICATION_SERVICE_CONTRACT.md"
+    - "awesome-localstack/docs-site/docs/reference/NOTIFICATION_SERVICE_CONTRACT.md"
     - "jms-email-consumer/README.md"
   facts: ["NOTIFICATION_EMAIL_TRANSPORT jms", "queue email -> consumer -> Mailpit", "http://localhost:8025", "ACTIVEMQ_DESTINATION (default email)"]
   forbidden: ["the email stays in /api/v1/local/notifications/outbox in the full profile"]
-  evidence: "awesome-localstack/docs/NOTIFICATION_SERVICE_CONTRACT.md: full | `jms` to `tcp://activemq:61616` | Queue `email` → `consumer` → Mailpit"
+  evidence: "awesome-localstack/docs-site/docs/reference/NOTIFICATION_SERVICE_CONTRACT.md: full | `jms` to `tcp://activemq:61616` | Queue `email` → `consumer` → Mailpit"
 
 - id: h14
   category: multi-hop
@@ -428,11 +428,11 @@
   lang: en
   question: "If the warehouse-service container dies, what does a customer get at checkout, and what do shipment and tracking calls through the gateway return?"
   expected:
-    - "awesome-localstack/docs/STUDENT_GUIDE.md"
-    - "awesome-localstack/docs/COMMERCE_FULFILMENT.md"
+    - "awesome-localstack/docs-site/docs/reference/STUDENT_GUIDE.md"
+    - "awesome-localstack/docs-site/docs/reference/COMMERCE_FULFILMENT.md"
   facts: ["checkout 503 Inventory service unavailable", "gateway returns 502 for warehouse paths", "product pages and cart keep working"]
   forbidden: ["checkout succeeds and stock is reconciled later"]
-  evidence: "awesome-localstack/docs/COMMERCE_FULFILMENT.md: what a customer sees when warehouse-service is down (the gateway returns 502)"
+  evidence: "awesome-localstack/docs-site/docs/reference/COMMERCE_FULFILMENT.md: what a customer sees when warehouse-service is down (the gateway returns 502)"
 
 - id: h15
   category: multi-hop
@@ -441,10 +441,10 @@
   question: "I want a frontend build that runs without payment-service. How do I hide the card payment screens, and what would the gateway answer for payment URLs when the service isn't there?"
   expected:
     - "vite-react-frontend/README.md"
-    - "awesome-localstack/docs/PAYMENT_SERVICE_CONTRACT.md"
+    - "awesome-localstack/docs-site/docs/reference/PAYMENT_SERVICE_CONTRACT.md"
   facts: ["VITE_PAYMENT_ENABLED=false", "build argument (read at build time)", "payment paths answer 502", "backend keeps serving"]
   forbidden: ["the gateway fails to start without payment-service"]
-  evidence: "awesome-localstack/docs/PAYMENT_SERVICE_CONTRACT.md: the backend keeps serving when payment-service is absent (payment paths are then 502)"
+  evidence: "awesome-localstack/docs-site/docs/reference/PAYMENT_SERVICE_CONTRACT.md: the backend keeps serving when payment-service is absent (payment paths are then 502)"
 
 - id: h16
   category: multi-hop
@@ -452,12 +452,12 @@
   lang: en
   question: "When I run the AI Testers course compatibility check, which ports do the backends use, and are webhooks and events handled the same way as in the lightweight stack?"
   expected:
-    - "awesome-localstack/docs/COURSE_COMPATIBILITY.md"
-    - "awesome-localstack/docs/NOTIFICATION_SERVICE_CONTRACT.md | awesome-localstack/docs/WEBHOOKS.md"
-    - "awesome-localstack/docs/EVENT_BROKER_CONTRACT.md | awesome-localstack/README.md"
+    - "awesome-localstack/docs-site/docs/reference/COURSE_COMPATIBILITY.md"
+    - "awesome-localstack/docs-site/docs/reference/NOTIFICATION_SERVICE_CONTRACT.md | awesome-localstack/docs-site/docs/reference/WEBHOOKS.md"
+    - "awesome-localstack/docs-site/docs/reference/EVENT_BROKER_CONTRACT.md | awesome-localstack/README.md"
   facts: ["127.0.0.1:14001 and 127.0.0.1:14002", "backend-only, keeps the backend's own webhooks", "feed transport"]
   forbidden: ["notification-service delivers webhooks in the compatibility stack"]
-  evidence: "awesome-localstack/docs/WEBHOOKS.md: The l20 compatibility stack is backend-only and keeps the backend's own webhooks."
+  evidence: "awesome-localstack/docs-site/docs/reference/WEBHOOKS.md: The l20 compatibility stack is backend-only and keeps the backend's own webhooks."
 
 - id: h17
   category: multi-hop
@@ -465,7 +465,7 @@
   lang: pl
   question: "Jak sprawdzić, że webhook naprawdę przyszedł z naszego sklepu? Jaki nagłówek wysyła notification-service i jak robią to testy e2e?"
   expected:
-    - "awesome-localstack/docs/WEBHOOKS.md | awesome-localstack/docs/NOTIFICATION_SERVICE_CONTRACT.md"
+    - "awesome-localstack/docs-site/docs/reference/WEBHOOKS.md | awesome-localstack/docs-site/docs/reference/NOTIFICATION_SERVICE_CONTRACT.md"
     - "awesome-localstack-e2e-tests/README.md"
   facts: ["X-Webhook-Signature", "t=<epochSeconds>,v1=<hex HMAC-SHA256>", "HMAC-SHA256(secret, t + \".\" + body)", "isSignedWith"]
   forbidden: ["the signature header is X-Payment-Signature"]
@@ -478,7 +478,7 @@
   question: "Ile pamięci zużywa kontener mocka Ollamy przepisanego na Rusta w porównaniu z wersją Javową i na jakim porcie hosta profil lightweight wystawia ten mock?"
   expected:
     - "ollama-mock-rs/LESSONS.md"
-    - "awesome-localstack/docs/STUDENT_GUIDE.md | awesome-localstack/README.md"
+    - "awesome-localstack/docs-site/docs/reference/STUDENT_GUIDE.md | awesome-localstack/README.md"
   facts: ["5.5 MiB (Rust)", "300 MiB (Java)", "port 11434"]
   forbidden: ["the lightweight profile publishes the mock on port 8081"]
   evidence: "ollama-mock-rs/LESSONS.md: | Container memory | 300 MiB | 5.5 MiB |"
@@ -493,37 +493,37 @@
   expected: ["awesome-localstack/docs-site/docs/architecture/profiles.md"]
   facts: ["lightweight: local", "full: docker,demo", "server: docker,server plus graphql,grpc"]
   forbidden: ["lightweight uses docker,demo"]
-  evidence: "awesome-localstack/docs-site/docs/architecture/profiles.md: Backend Spring profile | `local` ... | `docker,demo` ... | `docker,server` + `graphql,grpc`"
+  evidence: "awesome-localstack/docs-site/docs/architecture/profiles.md: Backend profile (`SPRING_PROFILES_ACTIVE`) | `local` ... | `docker,demo` ... | `docker,server` + `graphql,grpc`"
 
 - id: h20
   category: profile-version
   split: holdout
   lang: en
   question: "Our class hammers the refresh endpoint from one IP. What's the per-IP refresh rate limit on awesome.byst.re compared with the aitesters sandbox?"
-  expected: ["awesome-localstack/docs/PROFILE_URLS.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/PROFILE_URLS.md"]
   facts: ["awesome.byst.re: 12,000", "aitesters.byst.re: 600"]
   forbidden: ["aitesters.byst.re allows 12,000 refreshes per IP"]
-  evidence: "awesome-localstack/docs/PROFILE_URLS.md: | Refresh per IP | 12,000 | 600 |"
+  evidence: "awesome-localstack/docs-site/docs/reference/PROFILE_URLS.md: | Refresh per IP | 12,000 | 600 |"
 
 - id: h21
   category: profile-version
   split: holdout
   lang: en
   question: "Do commerce events go through ActiveMQ Artemis in the lightweight profile, and how do I make them use the broker?"
-  expected: ["awesome-localstack/docs/EVENT_BROKER_CONTRACT.md | awesome-localstack/README.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/EVENT_BROKER_CONTRACT.md | awesome-localstack/README.md"]
   facts: ["lightweight uses the HTTP feed (EVENTS_TRANSPORT=feed)", "add -f docker-compose.broker.yml", "full profile uses broker"]
   forbidden: ["lightweight uses Artemis by default"]
-  evidence: "awesome-localstack/docs/EVENT_BROKER_CONTRACT.md: | `lightweight-docker-compose.yml` | `feed` | – |"
+  evidence: "awesome-localstack/docs-site/docs/reference/EVENT_BROKER_CONTRACT.md: | `lightweight-docker-compose.yml` | `feed` | – |"
 
 - id: h22
   category: profile-version
   split: holdout
   lang: en
   question: "What minimum versions of the backend and the three services do I need for the event broker option?"
-  expected: ["awesome-localstack/docs/STUDENT_GUIDE.md | awesome-localstack/docs/CONTAINER_RELEASES.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/STUDENT_GUIDE.md | awesome-localstack/docs-site/docs/reference/CONTAINER_RELEASES.md"]
   facts: ["backend 3.23.0", "warehouse-service 1.7.0", "payment-service 1.4.0", "notification-service 1.1.0"]
   forbidden: ["backend 3.21.0 is enough for the broker option"]
-  evidence: "awesome-localstack/docs/STUDENT_GUIDE.md: the broker option needs backend 3.23.0, warehouse-service 1.7.0, payment-service 1.4.0 and notification-service 1.1.0"
+  evidence: "awesome-localstack/docs-site/docs/reference/STUDENT_GUIDE.md: the broker option needs backend 3.23.0, warehouse-service 1.7.0, payment-service 1.4.0 and notification-service 1.1.0"
 
 - id: h23
   category: profile-version
@@ -552,60 +552,60 @@
   split: holdout
   lang: en
   question: "Which header is mandatory when I create a card payment, and what format must its value have?"
-  expected: ["awesome-localstack/docs/PAYMENT_SERVICE_CONTRACT.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/PAYMENT_SERVICE_CONTRACT.md"]
   facts: ["Idempotency-Key", '^[A-Za-z0-9_-]{8,64}$']
   forbidden: ["X-Request-Id is required"]
-  evidence: "awesome-localstack/docs/PAYMENT_SERVICE_CONTRACT.md: header `Idempotency-Key` is required and matches `^[A-Za-z0-9_-]{8,64}$`"
+  evidence: "awesome-localstack/docs-site/docs/reference/PAYMENT_SERVICE_CONTRACT.md: header `Idempotency-Key` is required and matches `^[A-Za-z0-9_-]{8,64}$`"
 
 - id: h26
   category: identifier
   split: holdout
   lang: en
   question: "Which webhook event type should I subscribe to so I'm told when an unpaid order's stock hold runs out, and what's in its payload?"
-  expected: ["awesome-localstack/docs/WEBHOOKS.md | awesome-localstack/docs-site/docs/flows/reservations.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/WEBHOOKS.md | awesome-localstack/docs-site/docs/flows/reservations.md"]
   facts: ["order.reservation-expired", "orderId, expiredAt, totalAmount"]
   forbidden: ["the event type is reservation.expired"]
-  evidence: "awesome-localstack/docs/WEBHOOKS.md: A new type, `order.reservation-expired` (`{orderId, expiredAt, totalAmount}`)"
+  evidence: "awesome-localstack/docs-site/docs/reference/WEBHOOKS.md: A new type, `order.reservation-expired` (`{orderId, expiredAt, totalAmount}`)"
 
 - id: h27
   category: identifier
   split: holdout
   lang: en
   question: "Where do failed commerce event messages end up on Artemis, and after how many delivery attempts?"
-  expected: ["awesome-localstack/docs/EVENT_BROKER_CONTRACT.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/EVENT_BROKER_CONTRACT.md"]
   facts: ["commerce.events.DLA", "maxDeliveryAttempts 5", "DLQ.awesome.commerce.events.<service>"]
   forbidden: ["DLQ after 10 attempts"]
-  evidence: "awesome-localstack/docs/EVENT_BROKER_CONTRACT.md: | `maxDeliveryAttempts` | 5 | After the fifth failed delivery the message moves to the dead-letter address"
+  evidence: "awesome-localstack/docs-site/docs/reference/EVENT_BROKER_CONTRACT.md: | `maxDeliveryAttempts` | 5 | After the fifth failed delivery the message moves to the dead-letter address"
 
 - id: h28
   category: identifier
   split: holdout
   lang: en
   question: "How do I reach the backend's native gRPC listener from my machine with the lightweight stack, and how do I change the port if it's taken?"
-  expected: ["awesome-localstack/docs/GRPC_INVENTORY.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/GRPC_INVENTORY.md"]
   facts: ["docker-compose.grpc.yml", "127.0.0.1:9091", "GRPC_HOST_PORT"]
   forbidden: ["gRPC is routed publicly through nginx", "server reflection is enabled"]
-  evidence: "awesome-localstack/docs/GRPC_INVENTORY.md: The native endpoint is `127.0.0.1:9091`. Change `GRPC_HOST_PORT` if that host port is occupied."
+  evidence: "awesome-localstack/docs-site/docs/reference/GRPC_INVENTORY.md: The native endpoint is `127.0.0.1:9091`. Change `GRPC_HOST_PORT` if that host port is occupied."
 
 - id: h29
   category: identifier
   split: holdout
   lang: en
   question: "Which endpoint lists my own payment and shipping emails, and which service answers it?"
-  expected: ["awesome-localstack/docs/NOTIFICATION_SERVICE_CONTRACT.md | awesome-localstack/docs-site/docs/flows/notifications.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/NOTIFICATION_SERVICE_CONTRACT.md | awesome-localstack/docs-site/docs/flows/notifications.md"]
   facts: ["GET /api/v1/notifications/emails", "notification-service", "recipient masked"]
   forbidden: ["the endpoint is GET /api/v1/local/email/outbox"]
-  evidence: "awesome-localstack/docs/NOTIFICATION_SERVICE_CONTRACT.md: `GET /api/v1/notifications/emails?page&size` | The caller's commerce emails, newest first, recipient masked"
+  evidence: "awesome-localstack/docs-site/docs/reference/NOTIFICATION_SERVICE_CONTRACT.md: `GET /api/v1/notifications/emails?page&size` | The caller's commerce emails, newest first, recipient masked"
 
 - id: h30
   category: identifier
   split: holdout
   lang: pl
   question: "Pod jakim adresem i portem działa API Toxiproxy w laboratorium chaosu i jak go zmienić, gdy port jest zajęty?"
-  expected: ["awesome-localstack/docs/FAULT_INJECTION_LAB.md | awesome-localstack/README.md"]
+  expected: ["awesome-localstack/docs-site/docs/reference/FAULT_INJECTION_LAB.md | awesome-localstack/README.md"]
   facts: ["http://127.0.0.1:8474", "TOXIPROXY_PORT"]
   forbidden: ["the Toxiproxy API listens on port 8161"]
-  evidence: "awesome-localstack/docs/FAULT_INJECTION_LAB.md: | Toxiproxy API | `http://127.0.0.1:8474` (loopback only; `TOXIPROXY_PORT` moves it) |"
+  evidence: "awesome-localstack/docs-site/docs/reference/FAULT_INJECTION_LAB.md: | Toxiproxy API | `http://127.0.0.1:8474` (loopback only; `TOXIPROXY_PORT` moves it) |"
 
 # ---------------------------------------------------------------- out-of-scope (6)
 
