@@ -2,7 +2,7 @@
 # Keep the Rust version in step with rust-toolchain.toml, and the Debian release
 # (trixie = 13) in step with the distroless runtime image below.
 #   docker build -t docs-rag-rs:local .
-FROM rust:1.100-trixie AS chef
+FROM rust:1.101-trixie AS chef
 # cargo-chef splits the build in two: the dependencies are compiled from a recipe
 # that only changes with Cargo.toml and Cargo.lock, so a code change reuses that
 # layer and recompiles only this crate.
@@ -29,7 +29,7 @@ RUN /app/target/release/docs-rag build --manifest corpus.toml --cache /tmp/corpu
 
 # The harness: Claude Code's native Linux build, pinned and checked against the checksums of
 # its release manifest (https://downloads.claude.ai/claude-code-releases/<version>/manifest.json).
-FROM rust:1.100-trixie AS claude
+FROM rust:1.101-trixie AS claude
 ARG TARGETARCH
 ARG CLAUDE_VERSION=2.1.311
 RUN set -eu; \

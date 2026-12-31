@@ -38,6 +38,10 @@ impl AnthropicClient {
     pub fn new(config: &LlmConfig) -> Result<Self, LlmError> {
         let key = config.api_key.clone().ok_or(LlmError::MissingKey)?;
         // reqwest is built without a default crypto provider; ring is the one in use.
+        #[expect(
+            deprecated,
+            reason = "ring stays the TLS provider; moving to aws-lc-rs (post-quantum key exchange) is a separate change"
+        )]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(300))
